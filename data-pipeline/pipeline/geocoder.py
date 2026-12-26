@@ -156,9 +156,17 @@ class GeocodeCache:
                 f".corrupt.{datetime.now(_KST).strftime('%Y%m%d%H%M%S')}"
             )
             try:
-                self.db_path.replace(backup)
+                if self.db_path.exists():
+                    self.db_path.replace(backup)
             except OSError:
                 pass
+            for sidecar_suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{self.db_path}{sidecar_suffix}")
+                try:
+                    if sidecar.exists():
+                        sidecar.unlink()
+                except OSError:
+                    pass
             with self._connect() as conn:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute(
@@ -913,11 +921,12 @@ class StoreGeocoder:
         manual_map = manual_coords or {}
 
         prefetched_cache: dict[str, GeocodeResult] = {}
-        if (
+        did_prefetch = (
             self.cache is not None
             and not bypass_cache
             and not isinstance(self.client, NoOpGeocoderClient)
-        ):
+        )
+        if did_prefetch and self.cache is not None:
             keys_to_lookup = [
                 self.build_cache_key(s.sigungu, s.address, s.name)
                 for s in store_list
@@ -965,7 +974,7 @@ class StoreGeocoder:
                     else:
                         res, calls = self.geocode_one(
                             store,
-                            bypass_cache=bypass_cache,
+                            bypass_cache=bypass_cache or did_prefetch,
                             write_cache=False,
                         )
                         if (
@@ -974,6 +983,16 @@ class StoreGeocoder:
                             and res.stage not in ("empty", "noop", "transient_error", "auth_error")
                         ):
                             pending_cache.append((cache_key, res))
+                            if did_prefetch and (res.ok or self.retry_failed_days > 0):
+                                prefetched_cache[cache_key] = GeocodeResult(
+                                    latitude=res.latitude,
+                                    longitude=res.longitude,
+                                    stage=res.stage,
+                                    matched_query=res.matched_query,
+                                    from_cache=True,
+                                    fail_reason_code=res.fail_reason_code,
+                                    fail_reason_detail=res.fail_reason_detail,
+                                )
                             if len(pending_cache) >= self.checkpoint_every:
                                 _flush_cache()
                     results[store.id] = res

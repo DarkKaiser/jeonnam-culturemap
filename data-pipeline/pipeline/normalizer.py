@@ -290,7 +290,7 @@ def normalize_address(raw_address: Optional[str], sigungu: str) -> tuple[str, bo
     """주소를 표준화하고 (정규화 주소, 전남 관외 여부)를 반환한다."""
     cleaned = clean_text(_POSTAL_PREFIX_RE.sub("", raw_address or ""))
     if not cleaned:
-        return "", False
+        return "", (sigungu == "전남 외")
 
     # 구 지번 '1050의 1' -> '1050-1'
     cleaned = _OLD_LOT_UI_RE.sub(r"\1-\2", cleaned)

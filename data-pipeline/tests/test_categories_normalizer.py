@@ -54,6 +54,25 @@ def test_normalize_address_and_outside_detection():
     _, outside3 = normalize_address("광주광역시 북구 용봉로 77", "전남 외")
     assert outside3 is True
 
+    # 시·군 미식별('전남 외') + 빈 주소는 관외로 일관되게 판별, 전남 시·군 명시 + 빈 주소는 관내 유지
+    assert normalize_address("", "전남 외") == ("", True)
+    assert normalize_address("", "순천시") == ("", False)
+    row_unknown = normalize_import_row(
+        RawImportRow(row_index=3, name="합계", address="", sigungu=""),
+        support_gwangju=True,
+    )
+    assert row_unknown is not None
+    assert row_unknown.sigungu == "전남 외"
+    assert row_unknown.is_outside_jeonnam is True
+
+    row_jn_empty = normalize_import_row(
+        RawImportRow(row_index=4, name="순천 빈주소 매장", address="", sigungu="순천시"),
+        support_gwangju=True,
+    )
+    assert row_jn_empty is not None
+    assert row_jn_empty.sigungu == "순천시"
+    assert row_jn_empty.is_outside_jeonnam is False
+
 
 def test_business_no_phone_and_stable_id():
     assert normalize_business_no("416-81-12345") == "416-81-12345"

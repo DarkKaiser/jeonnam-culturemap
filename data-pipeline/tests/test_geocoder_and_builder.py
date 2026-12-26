@@ -464,3 +464,86 @@ def test_kakao_401_403_treated_as_transient_and_out_of_bounds_classified(tmp_pat
     # 체크포인트(100) 미달이어도 finally에서 캐시가 플러시되어야 함
     k1 = stop_geocoder.build_cache_key("순천시", "전라남도 순천시 중앙로 1", "매장1")
     assert stop_cache.get(k1) is not None
+
+
+def test_geocode_cache_corrupt_recovery_cleans_wal_shm(tmp_path: Path):
+    from pipeline.geocoder import GeocodeResult
+
+    db_path = tmp_path / "corrupt_cache.db"
+    wal_path = Path(f"{db_path}-wal")
+    shm_path = Path(f"{db_path}-shm")
+    db_path.write_bytes(b"not a valid sqlite database")
+    wal_path.write_bytes(b"corrupt wal bytes")
+    shm_path.write_bytes(b"corrupt shm bytes")
+
+    cache = GeocodeCache(db_path)
+    assert list(tmp_path.glob("corrupt_cache.corrupt.*"))
+    cache.put_batch([("k_ok", GeocodeResult(34.9506, 127.4872, "stage1_official", "q"))])
+    hit = cache.get("k_ok")
+    assert hit is not None and hit.ok is True
+
+
+def test_geocode_stores_skips_redundant_cache_get_and_reuses_batch_results(tmp_path: Path):
+    cache = GeocodeCache(tmp_path / "prefetch_cache.db")
+    single_get_calls = 0
+    orig_get = cache.get
+
+    def _spy_get(*args, **kwargs):
+        nonlocal single_get_calls
+        single_get_calls += 1
+        return orig_get(*args, **kwargs)
+
+    cache.get = _spy_get  # type: ignore[method-assign]
+
+    class _CountingClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def search_address(self, query: str):
+            self.calls += 1
+            return (34.9506, 127.4872), False
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            self.calls += 1
+            return None, False
+
+    client = _CountingClient()
+    geocoder = StoreGeocoder(client=client, cache=cache, checkpoint_every=100)
+    stores = [
+        NormalizedStore(
+            id="s1",
+            name="순천 중앙서점",
+            category="BOOK_STATIONERY",
+            raw_category="서점",
+            sigungu="순천시",
+            address="전라남도 순천시 중앙로 10",
+            support_gwangju=True,
+        ),
+        # 동일 (sigungu, address, name) 캐시 키를 갖는 두 번째 매장
+        NormalizedStore(
+            id="s2",
+            name="순천 중앙서점",
+            category="BOOK_STATIONERY",
+            raw_category="서점",
+            sigungu="순천시",
+            address="전라남도 순천시 중앙로 10",
+            support_gwangju=True,
+        ),
+        NormalizedStore(
+            id="s3",
+            name="여수 문화서점",
+            category="BOOK_STATIONERY",
+            raw_category="서점",
+            sigungu="여수시",
+            address="전라남도 여수시 중앙로 20",
+            support_gwangju=True,
+        ),
+    ]
+    results, stats = geocoder.geocode_stores(stores)
+    assert stats.geocoded == 3
+    # 프리페치 이후 미스 건마다 cache.get() 단건 재조회가 일어나지 않아야 함
+    assert single_get_calls == 0
+    # s2는 같은 배치에서 방금 지오코딩된 s1 결과를 인메모리 프리페치 캐시에서 재사용해야 함
+    assert client.calls == 2
+    assert stats.cache_hits == 1
+    assert results["s2"].from_cache is True
