@@ -22,7 +22,7 @@ trigger: always_on
 - `data-pipeline/scripts/generate_seed.py`: SQLite 마스터 DB → 안드로이드 `seed_stores.json` 생성 CLI
 - **민감 설정 파일 (Git 미추적, 키 이름과 상대 경로만 참조)**:
   - Android: `local.properties` 또는 `secrets/android/local.secrets.properties` (예시: `local.properties.example` — `KAKAO_NATIVE_APP_KEY`, `DATA_MANIFEST_URL`)
-  - Data Server: `data-pipeline/jeonnam-culturemap-server.env` (예시: `data-pipeline/jeonnam-culturemap-server.env.example` — `KAKAO_REST_API_KEY`, `ADMIN_PASSWORD_HASH`, `NOTIFY_API_URL`, `NOTIFY_APP_KEY`)
+  - Data Server: Docker 운영 시 `${DATA_DIR}/jeonnam-culturemap-server.env` (라즈베리파이 호스트 `/usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env`, `docker-entrypoint.sh`가 자동 로드; 로컬 `pipeline.server` 직접 실행 시에는 셸 환경변수로 주입하며 로컬 보관용 `data-pipeline/jeonnam-culturemap-server.env`는 Git 미추적, 예시: `data-pipeline/jeonnam-culturemap-server.env.example` — `KAKAO_REST_API_KEY`, `ADMIN_PASSWORD_HASH`, `NOTIFY_API_URL`, `NOTIFY_APP_KEY`)
 
 ## 실제 실행·빌드·테스트 명령어
 - **Android 단위 테스트 및 디버그 빌드** (루트에서 실행):
@@ -38,6 +38,6 @@ trigger: always_on
   $env:DATA_DIR = ".\data"; $env:ADMIN_PASSWORD = "dev-password"
   .\.venv\Scripts\python.exe -m pipeline.server
   ```
-- **관리자 비밀번호 해시 생성**: `python -m pipeline.admin_auth --hash-password`
-- **안드로이드 시드 재생성**: `python scripts/generate_seed.py --db <DB경로> --output ../app/src/main/assets/seed_stores.json`
+- **관리자 비밀번호 해시 생성** (`data-pipeline/`에서 실행): `.\.venv\Scripts\python.exe -m pipeline.admin_auth --hash-password`
+- **안드로이드 시드 재생성** (`data-pipeline/`에서 실행): `.\.venv\Scripts\python.exe -m scripts.generate_seed --db <DB경로> --output ../app/src/main/assets/seed_stores.json`
 - **Docker 빌드 테스트** (루트 컨텍스트 필수): `docker build -f data-pipeline/Dockerfile .`

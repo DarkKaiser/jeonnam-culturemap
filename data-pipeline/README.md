@@ -53,8 +53,8 @@ sudo chown -R 1000:1000 /usr/local/docker/jeonnam-culturemap
 
 1. `jeonnam-culturemap-server.env.example`을 `/usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env`로 복사하고 아래 필수 값을 채웁니다.
    - `KAKAO_REST_API_KEY`: 카카오 로컬 API REST 키
-   - `ADMIN_PASSWORD_HASH`: `python -m pipeline.admin_auth --hash-password`로 생성한 PBKDF2 해시
-   - `NOTIFY_API_URL`, `NOTIFY_APP_KEY`: `notify-server` 연동 시 입력
+   - `ADMIN_PASSWORD_HASH`: PBKDF2-SHA256 해시 (`data-pipeline/`에서 `python -m pipeline.admin_auth --hash-password` 또는 컨테이너 내 `docker exec -it jeonnam-culturemap-server python -m pipeline.admin_auth --hash-password` 실행)
+   - `NOTIFY_API_URL`, `NOTIFY_APP_KEY`: `notify-server` 연동 시 입력 (`NOTIFY_API_URL`은 베이스 주소가 아닌 전체 엔드포인트 경로 `http(s)://<호스트>/api/v1/notifications` 형식으로 지정)
 2. 권한 설정:
    ```bash
    sudo chown 1000:1000 /usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env
@@ -97,4 +97,12 @@ sudo chown -R 1000:1000 /usr/local/docker/jeonnam-culturemap
   "default_notifier_id": "my-telegram",
   "app_key": "<시크릿_앱_키>"
 }
+```
+
+### 5. 안드로이드 내장 시드(`seed_stores.json`) 재생성
+
+SQLite 마스터 DB(`culturemap.db`)의 최신 사용처로 안드로이드 앱 내장 시드를 갱신할 때는 `data-pipeline/` 디렉토리에서 모듈 형식으로 실행합니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.generate_seed --db .\data\history\culturemap.db --output ..\app\src\main\assets\seed_stores.json
 ```

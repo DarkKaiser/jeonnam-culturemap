@@ -21,7 +21,7 @@
         │  관리자 웹 업로드 -> 자동 헤더 탐지 · Dry-Run 미리보기 · 카드사 중복 병합 · 카카오 지오코딩
         ▼
 라즈베리파이 Docker 컨테이너 (jeonnam-culturemap-server)
-  ├── 공개 HTTP 서버 (:18090) ──▶ Nginx Proxy Manager (HTTPS) ──▶ Android 앱 (Room DB 증분 동기화)
+  ├── 공개 HTTP 서버 (:18090) ──▶ Nginx Proxy Manager (HTTPS) ──▶ Android 앱 (ETag/버전 기반 Room DB 원격 동기화)
   │     · /health, /manifest.json (원격 policyInfo 포함), /stores.json.gz (ETag/304)
   ├── 내부 관리자 대시보드 (:18091, LAN 전용)
   │     · 엑셀 업로드 & 이력 / 사용처 CRUD + CSV·Excel 다운로드 / 지오코딩 실패 추적 / 정책·공지 설정 / 서버 로그
@@ -37,7 +37,7 @@
 - **청년 문화복지 특화 8개 대표 업종**: `문화·공연`, `도서·문구`, `학원·자기계발`, `체육·피트니스`, `스포츠·취미용품`, `숙박`, `관광·레저`, `기타` 전용 핀 아이콘·색상 + 엑셀 원본 세부 업종명 병기
 - **3단계 적응형 카카오맵**: 광역 시·군 개수 배지 → 거리 클러스터 → 개별 업종 핀 / 동일 건물 `N곳` 묶음 핀 (250ms debounce 자동 재조회)
 - **정부24 신청·이용 안내 시트**: 연간 사용 마감 D-Day, 원격 `manifest.json` 공지·신청기간 반영, 정부24(`https://www.gov.kr/portal/rcvfvrSvc/dtlEx/646000000202`)·광주은행·농협카드 바로가기 및 콜센터 연결, 결제 주의사항 안내
-- **오프라인 고속 검색 & 원격 증분 동기화**: 내장 시드(`seed_stores.json`)로 즉시 실행되며, `manifest.json` 버전 변경 시 `stores.json.gz`를 SHA-256 검증 후 Room DB에 반영
+- **오프라인 고속 검색 & 조건부 원격 동기화**: 내장 시드(`seed_stores.json`)로 즉시 실행되며, `manifest.json` ETag/버전 변경 시 `stores.json.gz`를 SHA-256 검증 후 Room DB에 전체 반영
 
 ### 라즈베리파이 데이터 서버 & 관리자 웹 (`data-pipeline/`)
 - **엑셀(.xlsx/.xls)·CSV 자동 파싱 & Dry-Run 미리보기**: 상단 제목 행 건너뛰기, 컬럼 별칭 자동 매핑·수동 조정, 반영 전 신규/카드사병합/수정/삭제 예정 건수 확인
@@ -72,6 +72,7 @@ $env:ADMIN_PASSWORD = "dev-password"
 1. `local.properties.example`을 참고하여 `local.properties` (또는 `secrets/android/local.secrets.properties`)에 아래 키를 입력합니다.
    - `KAKAO_NATIVE_APP_KEY`: 카카오 디벨로퍼스 네이티브 앱 키 (패키지명 `com.darkkaiser.jeonnamculturemap` 등록)
    - `DATA_MANIFEST_URL`: 데이터 서버 `manifest.json` HTTPS URL
+   - 새 환경에서 CLI 빌드를 실행하려면 Android Studio로 프로젝트를 1회 열어 `local.properties`에 `sdk.dir`을 자동 생성하거나 `ANDROID_HOME` 환경변수를 설정합니다.
 2. 빌드 및 단위 테스트:
    ```powershell
    .\gradlew.bat testDebugUnitTest assembleDebug
