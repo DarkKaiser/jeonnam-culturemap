@@ -1,0 +1,43 @@
+---
+trigger: always_on
+---
+
+# 프로젝트 개요 (`jeonnam-culturemap`)
+
+전남 22개 시·군청의 **전남청년 문화복지카드** 가맹점 목록을 관리자 웹에서 업로드·병합·지오코딩·배포하고, 청년 사용자가 안드로이드 지도 앱에서 카드사(시: 광주은행 / 군: NH농협카드)·업종·지역별로 조회하는 모노레포 프로젝트입니다.
+
+## 기술 스택 및 주요 버전
+- **Android (`app/`)**: Kotlin `2.2.10`, AGP `9.5.3`, KSP `2.3.6`, Java 17, `minSdk 26` / `targetSdk 35`
+  - UI/DI: Jetpack Compose (`compose-bom 2025.02.00`), Material 3, Hilt `2.60.1`
+  - 데이터/지도: Room `2.8.5`, DataStore `1.1.2`, OkHttp `4.12.0`, `kotlinx-serialization-json 1.7.3`, Kakao Maps SDK v2 `2.15.2`, `play-services-location 21.3.0`
+  - 테스트: JUnit `4.13.2`, `kotlinx-coroutines-test 1.9.0`, Turbine `1.2.0`, OkHttp MockWebServer
+- **Data Pipeline & Admin Web (`data-pipeline/`)**: Python `3.12` (표준 `http.server` 기반, 웹 프레임워크 미사용), SQLite WAL, Vanilla HTML/CSS/JS
+  - 의존성: `requests 2.32.5`, `openpyxl 3.1.5`, `xlrd 2.0.2` / 개발: `pytest 8.4.2`, `pytest-cov 7.0.0`
+- **CI/CD (`.github/workflows/deploy.yml`)**: `main` 푸시 시 ARM64 Docker `builder` 스테이지 pytest → GHCR 푸시 → 라즈베리파이 SSH 배포 및 `/health` 헬스체크
+
+## 핵심 디렉토리 및 민감 설정 경로
+- `app/`: 안드로이드 앱 (`com.darkkaiser.jeonnamculturemap`), `app/schemas/`(Room 스키마), `app/src/main/assets/seed_stores.json`(초기 내장 시드)
+- `data-pipeline/pipeline/`: 공개 번들 서버(`server.py`, `:18090`), 관리자 웹 서버(`admin_server.py`, `:18091`), 파서·병합·지오코더·SQLite DB·번들 빌더·알림
+- `data-pipeline/pipeline/admin_ui/`: 5개 탭 내부 관리자 대시보드 정적 파일
+- `data-pipeline/scripts/generate_seed.py`: SQLite 마스터 DB → 안드로이드 `seed_stores.json` 생성 CLI
+- **민감 설정 파일 (Git 미추적, 키 이름과 상대 경로만 참조)**:
+  - Android: `local.properties` 또는 `secrets/android/local.secrets.properties` (예시: `local.properties.example` — `KAKAO_NATIVE_APP_KEY`, `DATA_MANIFEST_URL`)
+  - Data Server: `data-pipeline/jeonnam-culturemap-server.env` (예시: `data-pipeline/jeonnam-culturemap-server.env.example` — `KAKAO_REST_API_KEY`, `ADMIN_PASSWORD_HASH`, `NOTIFY_API_URL`, `NOTIFY_APP_KEY`)
+
+## 실제 실행·빌드·테스트 명령어
+- **Android 단위 테스트 및 디버그 빌드** (루트에서 실행):
+  ```powershell
+  .\gradlew.bat testDebugUnitTest assembleDebug
+  ```
+- **Data Pipeline pytest 및 커버리지** (`data-pipeline/`에서 실행):
+  ```powershell
+  .\.venv\Scripts\python.exe -m pytest tests -v --cov=pipeline
+  ```
+- **Data Server 로컬 실행** (`data-pipeline/`에서 실행, `:18090` 공개 / `:18091` 관리자):
+  ```powershell
+  $env:DATA_DIR = ".\data"; $env:ADMIN_PASSWORD = "dev-password"
+  .\.venv\Scripts\python.exe -m pipeline.server
+  ```
+- **관리자 비밀번호 해시 생성**: `python -m pipeline.admin_auth --hash-password`
+- **안드로이드 시드 재생성**: `python scripts/generate_seed.py --db <DB경로> --output ../app/src/main/assets/seed_stores.json`
+- **Docker 빌드 테스트** (루트 컨텍스트 필수): `docker build -f data-pipeline/Dockerfile .`
