@@ -344,7 +344,7 @@ fun MainScreen(viewModel: MainMapViewModel) {
             if (explicitLocationJob?.isActive == true || silentLocationJob?.isActive == true) return
             silentLocationJob = scope.launch {
                 try {
-                    val loc = fetchCurrentLocationOrNull(context)
+                    val loc = fetchCurrentLocationOrNull(context, forceFresh = false)
                     if (loc != null) {
                         viewModel.updateUserLocation(loc.latitude, loc.longitude, moveCamera = moveCamera)
                     }
@@ -363,7 +363,7 @@ fun MainScreen(viewModel: MainMapViewModel) {
         isLocating = true
         explicitLocationJob = scope.launch {
             try {
-                val loc = fetchCurrentLocationOrNull(context)
+                val loc = fetchCurrentLocationOrNull(context, forceFresh = true)
                 if (loc != null) {
                     viewModel.updateUserLocation(loc.latitude, loc.longitude, moveCamera = moveCamera)
                 } else {

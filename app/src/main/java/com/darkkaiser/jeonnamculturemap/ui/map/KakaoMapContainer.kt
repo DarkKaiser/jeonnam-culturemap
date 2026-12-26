@@ -72,8 +72,6 @@ import com.kakao.vectormap.MapView
 import com.kakao.vectormap.MapViewInfo
 import com.kakao.vectormap.camera.CameraAnimation
 import com.kakao.vectormap.camera.CameraUpdateFactory
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -383,19 +381,28 @@ private fun applyMapVisualStyle(kakaoMap: KakaoMap, style: MapVisualStyle) {
 private fun extractViewportBounds(kakaoMap: KakaoMap, centerLat: Double, centerLng: Double, zoom: Double): GeoBounds {
     val vp = kakaoMap.viewport
     if (vp.width() > 0 && vp.height() > 0) {
-        val tl = kakaoMap.fromScreenPoint(0, 0)
-        val br = kakaoMap.fromScreenPoint(vp.width(), vp.height())
-        if (tl != null && br != null) {
-            return GeoBounds(
-                minLat = min(tl.latitude, br.latitude),
-                maxLat = max(tl.latitude, br.latitude),
-                minLng = min(tl.longitude, br.longitude),
-                maxLng = max(tl.longitude, br.longitude),
-            )
+        val corners = listOfNotNull(
+            kakaoMap.fromScreenPoint(0, 0),
+            kakaoMap.fromScreenPoint(vp.width(), 0),
+            kakaoMap.fromScreenPoint(0, vp.height()),
+            kakaoMap.fromScreenPoint(vp.width(), vp.height()),
+        ).map { LatLngPoint(it.latitude, it.longitude) }
+        if (corners.size == 4) {
+            computeBoundsFromCorners(corners)?.let { return it }
         }
     }
     val half = 0.015 * 2.0.pow((14.0 - zoom).coerceIn(-4.0, 6.0))
     return GeoBounds(centerLat - half, centerLat + half, centerLng - half, centerLng + half)
+}
+
+internal fun computeBoundsFromCorners(corners: List<LatLngPoint>): GeoBounds? {
+    if (corners.isEmpty()) return null
+    return GeoBounds(
+        minLat = corners.minOf { it.latitude },
+        maxLat = corners.maxOf { it.latitude },
+        minLng = corners.minOf { it.longitude },
+        maxLng = corners.maxOf { it.longitude },
+    )
 }
 
 @Composable
