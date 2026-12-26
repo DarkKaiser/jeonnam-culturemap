@@ -129,6 +129,8 @@ fun MainScreen(viewModel: MainMapViewModel) {
     val bookmarksSnackbarHostState = remember { SnackbarHostState() }
 
     val storesInBounds by viewModel.storesInBounds.collectAsStateWithLifecycle()
+    val visibleStoreCount by viewModel.visibleStoreCount.collectAsStateWithLifecycle()
+    val isStoresInBoundsLoading by viewModel.isStoresInBoundsLoading.collectAsStateWithLifecycle()
     val displayMode by viewModel.displayMode.collectAsStateWithLifecycle()
     val sigunguCounts = if (displayMode == MapDisplayMode.SIGUNGU_BADGE) {
         viewModel.sigunguCounts.collectAsStateWithLifecycle().value
@@ -194,7 +196,8 @@ fun MainScreen(viewModel: MainMapViewModel) {
     }
 
     val showEmptyMapBanner = lastCameraPosition != null &&
-        storesInBounds.isEmpty() &&
+        visibleStoreCount == 0 &&
+        !isStoresInBoundsLoading &&
         previewStore == null &&
         selectedStore == null
     val ungeocodedCount = if (showSearchOverlay || showEmptyMapBanner) {
@@ -224,6 +227,7 @@ fun MainScreen(viewModel: MainMapViewModel) {
         if (!showSearchOverlay) searchSnackbarHostState.currentSnackbarData?.dismiss()
     }
     LaunchedEffect(showListSheet) {
+        viewModel.setListSheetOpen(showListSheet)
         if (!showListSheet) listSnackbarHostState.currentSnackbarData?.dismiss()
     }
     LaunchedEffect(showBookmarksSheet) {
@@ -922,11 +926,14 @@ fun MainScreen(viewModel: MainMapViewModel) {
                         contentAlignment = Alignment.Center,
                     ) {
                         ExtendedFloatingActionButton(
-                            onClick = { showListSheet = true },
+                            onClick = {
+                                viewModel.setListSheetOpen(true)
+                                showListSheet = true
+                            },
                             icon = { Icon(Icons.AutoMirrored.Outlined.List, contentDescription = null) },
                             text = {
                                 Text(
-                                    text = "이 지역 사용처 ${storesInBounds.size}곳 (${displayMode.badgeLabel})",
+                                    text = "이 지역 사용처 ${visibleStoreCount}곳 (${displayMode.badgeLabel})",
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1036,6 +1043,8 @@ fun MainScreen(viewModel: MainMapViewModel) {
     if (showListSheet && selectedStore == null) {
         StoreListSheet(
             storesInBounds = storesInBounds,
+            totalCount = visibleStoreCount,
+            isLoading = isStoresInBoundsLoading,
             storeNotes = storeNotes,
             sortOption = sortOption,
             hasUserLocation = userLocation != null,
@@ -1047,15 +1056,18 @@ fun MainScreen(viewModel: MainMapViewModel) {
             onRequestLocation = { requestMyLocation(moveCamera = false) },
             onResetAllFilters = {
                 viewModel.resetAllFilters()
+                viewModel.setListSheetOpen(false)
                 showListSheet = false
             },
             onMoveToOverview = {
                 viewModel.moveToJeonnamOverview()
+                viewModel.setListSheetOpen(false)
                 showListSheet = false
             },
             onSelectStore = { store -> viewModel.selectStore(store, moveCamera = false) },
             onToggleBookmark = { id, onResult -> viewModel.toggleBookmark(id, onResult) },
             onDismiss = {
+                viewModel.setListSheetOpen(false)
                 showListSheet = false
                 scope.launch { listSheetLazyState.scrollToItem(0) }
             },

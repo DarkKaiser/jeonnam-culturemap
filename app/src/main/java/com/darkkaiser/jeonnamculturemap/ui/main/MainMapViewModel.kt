@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,10 +44,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
@@ -70,8 +74,14 @@ data class ZoomStepCommand(
     val delta: Int,
 )
 
+private data class CameraViewport(
+    val bounds: GeoBounds,
+    val zoom: Double,
+)
+
 private data class MapFilterState(
     val bounds: GeoBounds?,
+    val zoom: Double,
     val query: String,
     val categories: Set<StoreCategory>,
     val sigungu: String?,
@@ -86,6 +96,12 @@ private data class RegionFilterState(
     val cardIssuer: CardIssuerFilter,
     val onlyBookmarked: Boolean,
 )
+
+private sealed interface BoundsListState {
+    data object Skipped : BoundsListState
+    data object Loading : BoundsListState
+    data class Loaded(val stores: List<Store>) : BoundsListState
+}
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -127,8 +143,9 @@ class MainMapViewModel @Inject constructor(
         if (lat != null && lng != null && zoom != null) CameraPositionState(lat, lng, zoom) else null
     }
 
-    private val _bounds = MutableStateFlow<GeoBounds?>(null)
+    private val _viewport = MutableStateFlow<CameraViewport?>(null)
     private val _zoom = MutableStateFlow(restoredCameraPosition?.zoom ?: JeonnamSigungu.DEFAULT_ZOOM)
+    private val _isListSheetOpen = MutableStateFlow(false)
     private val _lastCameraPosition = MutableStateFlow(restoredCameraPosition)
     val lastCameraPosition: StateFlow<CameraPositionState?> = _lastCameraPosition.asStateFlow()
 
@@ -332,12 +349,13 @@ class MainMapViewModel @Inject constructor(
         )
     }.distinctUntilChanged()
 
-    private val debouncedFilter = combine(
-        _bounds.debounce { if (it == null) 0L else 250L },
+    private val debouncedFilter: StateFlow<MapFilterState?> = combine(
+        _viewport.debounce { if (it == null) 0L else 250L },
         debouncedRegionFilter,
-    ) { bounds, region ->
+    ) { viewport, region ->
         MapFilterState(
-            bounds = bounds,
+            bounds = viewport?.bounds,
+            zoom = viewport?.zoom ?: _zoom.value,
             query = region.query,
             categories = region.categories,
             sigungu = region.sigungu,
@@ -345,10 +363,32 @@ class MainMapViewModel @Inject constructor(
             onlyBookmarked = region.onlyBookmarked,
         )
     }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val storesInBounds: StateFlow<List<Store>> = combine(
-        debouncedFilter.flatMapLatest { f ->
-            val bounds = f.bounds ?: return@flatMapLatest flowOf(emptyList())
+    /**
+     * 광역 시·군 배지 줌(`zoom <= SIGUNGU_MAX_ZOOM`)에서는 목록 시트가 열려 있지 않으면
+     * 영역 내 전체 매장 행 로드·거리계산·정렬을 생략하고 경량 COUNT 쿼리만 사용한다.
+     * `bounds`와 같은 디바운스 시점의 `zoom`을 기준으로 판정해 줌인 직전 구 광역 bounds 쿼리를 방지한다.
+     */
+    private val shouldLoadBoundsList: Flow<Boolean> = combine(
+        debouncedFilter.map { it?.zoom ?: _zoom.value }.distinctUntilChanged(),
+        _isListSheetOpen,
+    ) { z, isListOpen ->
+        isListOpen || !ZoomDisplayPolicy.isSigunguZoom(z)
+    }.distinctUntilChanged()
+
+    private val rawBoundsListState: StateFlow<BoundsListState> = combine(
+        debouncedFilter,
+        _isListSheetOpen,
+    ) { filter, isListOpen ->
+        if (filter == null) return@combine null
+        val shouldLoad = isListOpen || !ZoomDisplayPolicy.isSigunguZoom(filter.zoom)
+        if (shouldLoad) filter else null
+    }.distinctUntilChanged().flatMapLatest { f ->
+        if (f == null) {
+            flowOf(BoundsListState.Skipped)
+        } else {
+            val bounds = f.bounds ?: return@flatMapLatest flowOf(BoundsListState.Loaded(emptyList()))
             repository.observeStoresInBounds(
                 bounds = bounds,
                 query = f.query,
@@ -356,11 +396,28 @@ class MainMapViewModel @Inject constructor(
                 sigungu = f.sigungu,
                 cardIssuer = f.cardIssuer,
                 onlyBookmarked = f.onlyBookmarked,
-            )
-        },
+            ).map<List<Store>, BoundsListState> { BoundsListState.Loaded(it) }
+                .onStart { emit(BoundsListState.Loading) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BoundsListState.Skipped)
+
+    val isStoresInBoundsLoading: StateFlow<Boolean> = rawBoundsListState
+        .map { it is BoundsListState.Loading }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val storesInBounds: StateFlow<List<Store>> = combine(
+        rawBoundsListState.scan(emptyList<Store>()) { previous, state ->
+            when (state) {
+                BoundsListState.Skipped -> emptyList()
+                BoundsListState.Loading -> previous
+                is BoundsListState.Loaded -> state.stores
+            }
+        }.distinctUntilChanged(),
         _userLocation,
         _sortOption,
     ) { stores, loc, sort ->
+        if (stores.isEmpty()) return@combine emptyList()
         val withDist = if (loc != null) {
             stores.map { s ->
                 val d = if (s.latitude != null && s.longitude != null) {
@@ -380,6 +437,26 @@ class MainMapViewModel @Inject constructor(
             SortOption.NAME -> withDist.sortedBy { it.name }
         }
     }.flowOn(defaultDispatcher).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val visibleStoreCount: StateFlow<Int> = shouldLoadBoundsList.flatMapLatest { shouldLoad ->
+        if (shouldLoad) {
+            rawBoundsListState
+                .filterIsInstance<BoundsListState.Loaded>()
+                .map { it.stores.size }
+        } else {
+            debouncedFilter.flatMapLatest { f ->
+                val bounds = f?.bounds ?: return@flatMapLatest flowOf(0)
+                repository.observeStoreCountInBounds(
+                    bounds = bounds,
+                    query = f.query,
+                    categories = f.categories,
+                    sigungu = f.sigungu,
+                    cardIssuer = f.cardIssuer,
+                    onlyBookmarked = f.onlyBookmarked,
+                )
+            }
+        }
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val sigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedRegionFilter.flatMapLatest { f ->
         repository.observeSigunguCounts(
@@ -439,8 +516,8 @@ class MainMapViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    val displayMode: StateFlow<MapDisplayMode> = combine(_zoom, storesInBounds) { z, list ->
-        ZoomDisplayPolicy.resolve(z, list.size)
+    val displayMode: StateFlow<MapDisplayMode> = combine(_zoom, visibleStoreCount) { z, count ->
+        ZoomDisplayPolicy.resolve(z, count)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MapDisplayMode.INDIVIDUAL_PIN)
 
     val coordinateGroups: StateFlow<List<SameLocationGroup>> = combine(storesInBounds, displayMode) { list, mode ->
@@ -576,8 +653,12 @@ class MainMapViewModel @Inject constructor(
         _syncNoticeMessage.value = null
     }
 
+    fun setListSheetOpen(open: Boolean) {
+        _isListSheetOpen.value = open
+    }
+
     fun onCameraIdle(bounds: GeoBounds, zoom: Double, center: LatLngPoint? = null) {
-        _bounds.value = bounds
+        _viewport.value = CameraViewport(bounds, zoom)
         _zoom.value = zoom
         if (center != null) {
             _lastCameraPosition.value = CameraPositionState(center.latitude, center.longitude, zoom)

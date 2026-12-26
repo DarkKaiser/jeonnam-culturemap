@@ -71,6 +71,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun StoreListSheet(
     storesInBounds: List<Store>,
+    totalCount: Int = storesInBounds.size,
+    isLoading: Boolean = false,
     storeNotes: Map<String, String>,
     sortOption: SortOption,
     hasUserLocation: Boolean,
@@ -115,7 +117,7 @@ internal fun StoreListSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "현재 지도 영역 사용처 (${storesInBounds.size}곳)",
+                        text = "현재 지도 영역 사용처 (${if (isLoading && storesInBounds.isEmpty()) totalCount else storesInBounds.size}곳)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -185,7 +187,22 @@ internal fun StoreListSheet(
                 }
 
                 HorizontalDivider()
-                if (storesInBounds.isEmpty()) {
+                if (isLoading && storesInBounds.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 36.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "현재 지도 영역 사용처를 불러오는 중...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else if (storesInBounds.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

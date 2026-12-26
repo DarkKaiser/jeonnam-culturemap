@@ -18,13 +18,15 @@ sealed interface ClusterItem {
 }
 
 object ZoomDisplayPolicy {
-    private const val SIGUNGU_MAX_ZOOM = 11.0
+    const val SIGUNGU_MAX_ZOOM = 11.0
     private const val CLUSTER_MAX_ZOOM = 14.2
     private const val INDIVIDUAL_PIN_MAX_COUNT = 250
 
+    fun isSigunguZoom(zoom: Double): Boolean = zoom <= SIGUNGU_MAX_ZOOM
+
     fun resolve(zoom: Double, visibleStoreCount: Int): MapDisplayMode {
         return when {
-            zoom <= SIGUNGU_MAX_ZOOM -> MapDisplayMode.SIGUNGU_BADGE
+            isSigunguZoom(zoom) -> MapDisplayMode.SIGUNGU_BADGE
             zoom <= CLUSTER_MAX_ZOOM && visibleStoreCount > INDIVIDUAL_PIN_MAX_COUNT -> MapDisplayMode.CLUSTER
             zoom <= 13.0 && visibleStoreCount > 40 -> MapDisplayMode.CLUSTER
             else -> MapDisplayMode.INDIVIDUAL_PIN

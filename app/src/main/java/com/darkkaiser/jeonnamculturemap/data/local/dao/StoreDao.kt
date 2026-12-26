@@ -55,6 +55,37 @@ interface StoreDao {
 
     @Query(
         """
+        SELECT COUNT(*) FROM stores s
+        WHERE s.latitude IS NOT NULL AND s.longitude IS NOT NULL
+          AND s.latitude BETWEEN :minLat AND :maxLat
+          AND s.longitude BETWEEN :minLng AND :maxLng
+          AND (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%' ESCAPE '\')
+          AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
+          AND (:sigungu IS NULL OR s.sigungu = :sigungu)
+          AND (
+                :cardIssuerCode = 'ALL'
+             OR (:cardIssuerCode = 'GWANGJU_BANK' AND s.supportGwangju = 1)
+             OR (:cardIssuerCode = 'NH_CARD' AND s.supportNh = 1)
+          )
+          AND (:onlyBookmarked = 0 OR s.id IN (:bookmarkedIds))
+        """
+    )
+    fun observeStoreCountInBounds(
+        minLat: Double,
+        maxLat: Double,
+        minLng: Double,
+        maxLng: Double,
+        normalizedQuery: String,
+        hasCategoryFilter: Int,
+        categories: List<String>,
+        sigungu: String?,
+        cardIssuerCode: String,
+        onlyBookmarked: Int,
+        bookmarkedIds: List<String>,
+    ): Flow<Int>
+
+    @Query(
+        """
         SELECT s.sigungu AS sigungu, COUNT(*) AS count FROM stores s
         WHERE s.latitude IS NOT NULL AND s.longitude IS NOT NULL
           AND s.latitude BETWEEN :minLat AND :maxLat

@@ -115,6 +115,69 @@ class StoreRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun observeStoreCountInBounds(
+        bounds: GeoBounds,
+        query: String,
+        categories: Set<StoreCategory>,
+        sigungu: String?,
+        cardIssuer: CardIssuerFilter,
+        onlyBookmarked: Boolean,
+    ): Flow<Int> {
+        val escapedQuery = StoreEntity.escapeLikeToken(query)
+        val (hasCat, catCodes) = prepareCategoryParams(categories)
+        if (!onlyBookmarked) {
+            return storeDao.observeStoreCountInBounds(
+                minLat = bounds.minLat,
+                maxLat = bounds.maxLat,
+                minLng = bounds.minLng,
+                maxLng = bounds.maxLng,
+                normalizedQuery = escapedQuery,
+                hasCategoryFilter = hasCat,
+                categories = catCodes,
+                sigungu = sigungu,
+                cardIssuerCode = cardIssuer.code,
+                onlyBookmarked = 0,
+                bookmarkedIds = NONE_PLACEHOLDER,
+            )
+        }
+        return userActivityDao.observeBookmarkedIds().flatMapLatest { bookmarkIds ->
+            if (bookmarkIds.isEmpty()) {
+                flowOf(0)
+            } else if (bookmarkIds.size <= SQL_BIND_CHUNK_SIZE) {
+                storeDao.observeStoreCountInBounds(
+                    minLat = bounds.minLat,
+                    maxLat = bounds.maxLat,
+                    minLng = bounds.minLng,
+                    maxLng = bounds.maxLng,
+                    normalizedQuery = escapedQuery,
+                    hasCategoryFilter = hasCat,
+                    categories = catCodes,
+                    sigungu = sigungu,
+                    cardIssuerCode = cardIssuer.code,
+                    onlyBookmarked = 1,
+                    bookmarkedIds = prepareBookmarkIds(bookmarkIds),
+                )
+            } else {
+                val chunkFlows = bookmarkIds.chunked(SQL_BIND_CHUNK_SIZE).map { chunk ->
+                    storeDao.observeStoreCountInBounds(
+                        minLat = bounds.minLat,
+                        maxLat = bounds.maxLat,
+                        minLng = bounds.minLng,
+                        maxLng = bounds.maxLng,
+                        normalizedQuery = escapedQuery,
+                        hasCategoryFilter = hasCat,
+                        categories = catCodes,
+                        sigungu = sigungu,
+                        cardIssuerCode = cardIssuer.code,
+                        onlyBookmarked = 1,
+                        bookmarkedIds = chunk,
+                    )
+                }
+                combine(chunkFlows) { counts -> counts.sum() }
+            }
+        }
+    }
+
     override fun observeSigunguCounts(
         bounds: GeoBounds,
         query: String,

@@ -22,6 +22,15 @@ interface StoreRepository {
         onlyBookmarked: Boolean,
     ): Flow<List<Store>>
 
+    fun observeStoreCountInBounds(
+        bounds: GeoBounds,
+        query: String,
+        categories: Set<StoreCategory>,
+        sigungu: String?,
+        cardIssuer: CardIssuerFilter,
+        onlyBookmarked: Boolean,
+    ): Flow<Int>
+
     fun observeSigunguCounts(
         bounds: GeoBounds,
         query: String,

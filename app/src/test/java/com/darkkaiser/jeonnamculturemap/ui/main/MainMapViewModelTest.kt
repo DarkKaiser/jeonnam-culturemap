@@ -11,6 +11,7 @@ import com.darkkaiser.jeonnamculturemap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamculturemap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamculturemap.domain.model.GeoBounds
 import com.darkkaiser.jeonnamculturemap.domain.model.LatLngPoint
+import com.darkkaiser.jeonnamculturemap.domain.model.MapDisplayMode
 import com.darkkaiser.jeonnamculturemap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamculturemap.domain.model.PolicyInfo
 import com.darkkaiser.jeonnamculturemap.domain.model.SameLocationGroup
@@ -80,6 +81,7 @@ class MainMapViewModelTest {
         val storesFlow = MutableStateFlow(initialStores)
         val bookmarkedIdsFlow = MutableStateFlow<Set<String>>(emptySet())
         var boundsQueryCount = 0
+        var boundsCountQueryCount = 0
         var nextSyncResult: SyncResult = SyncResult.SkippedNotConfigured
 
         override fun observeStoresInBounds(
@@ -93,6 +95,20 @@ class MainMapViewModelTest {
             boundsQueryCount += 1
             return combine(storesFlow, bookmarkedIdsFlow) { stores, bookmarks ->
                 stores.map { it.copy(isBookmarked = it.id in bookmarks) }
+            }
+        }
+
+        override fun observeStoreCountInBounds(
+            bounds: GeoBounds,
+            query: String,
+            categories: Set<StoreCategory>,
+            sigungu: String?,
+            cardIssuer: CardIssuerFilter,
+            onlyBookmarked: Boolean,
+        ): Flow<Int> {
+            boundsCountQueryCount += 1
+            return combine(storesFlow, bookmarkedIdsFlow) { stores, bookmarks ->
+                if (onlyBookmarked) stores.count { it.id in bookmarks } else stores.size
             }
         }
 
@@ -258,5 +274,67 @@ class MainMapViewModelTest {
             assertNotNull("$county 카메라 이동 명령 누락", cmd)
             assertTrue("$county 줌(${cmd!!.zoom})은 12.0 이상이어야 함", cmd.zoom >= 12.0)
         }
+    }
+
+    @Test
+    fun `광역 시군 배지 줌에서는 목록 시트가 닫혀 있을 때 전체 행 쿼리를 생략하고 건수만 조회한다`() = runTest(testDispatcher) {
+        val repo = FakeStoreRepository(
+            listOf(
+                sampleStore(id = "s1", name = "순천 영화관"),
+                sampleStore(id = "s2", name = "여수 서점"),
+            ),
+        )
+        val vm = MainMapViewModel(repo, FakeAppPreferences(), SavedStateHandle(), testDispatcher)
+
+        val jobs = listOf(
+            launch { vm.storesInBounds.collect {} },
+            launch { vm.visibleStoreCount.collect {} },
+            launch { vm.displayMode.collect {} },
+        )
+
+        // 1) 광역 줌(10.0) 진입: 전체 매장 쿼리 0회, 경량 COUNT 쿼리 1회
+        vm.onCameraIdle(
+            bounds = GeoBounds.JEONNAM_DEFAULT,
+            zoom = 10.0,
+            center = LatLngPoint(34.8161, 126.4629),
+        )
+        advanceTimeBy(300)
+
+        assertEquals(MapDisplayMode.SIGUNGU_BADGE, vm.displayMode.value)
+        assertEquals(0, repo.boundsQueryCount)
+        assertEquals(1, repo.boundsCountQueryCount)
+        assertEquals(2, vm.visibleStoreCount.value)
+        assertTrue(vm.storesInBounds.value.isEmpty())
+
+        // 2) 목록 시트 열기: 그때 비로소 전체 매장 쿼리 실행
+        vm.setListSheetOpen(true)
+        advanceUntilIdle()
+
+        assertEquals(1, repo.boundsQueryCount)
+        assertEquals(2, vm.storesInBounds.value.size)
+        assertEquals(2, vm.visibleStoreCount.value)
+
+        // 3) 목록 시트 닫기: storesInBounds 메모리 해제 및 건수 유지
+        vm.setListSheetOpen(false)
+        advanceUntilIdle()
+
+        assertTrue(vm.storesInBounds.value.isEmpty())
+        assertEquals(2, vm.visibleStoreCount.value)
+
+        // 4) 줌인(14.0): 전체 매장 쿼리 실행, 경량 COUNT 쿼리는 추가로 실행하지 않음
+        val countQueriesBeforeZoomIn = repo.boundsCountQueryCount
+        vm.onCameraIdle(
+            bounds = GeoBounds(34.9, 35.0, 127.4, 127.5),
+            zoom = 14.0,
+            center = LatLngPoint(34.95, 127.48),
+        )
+        advanceTimeBy(300)
+
+        assertEquals(2, repo.boundsQueryCount)
+        assertEquals(countQueriesBeforeZoomIn, repo.boundsCountQueryCount)
+        assertEquals(2, vm.storesInBounds.value.size)
+        assertEquals(2, vm.visibleStoreCount.value)
+
+        jobs.forEach { it.cancel() }
     }
 }
