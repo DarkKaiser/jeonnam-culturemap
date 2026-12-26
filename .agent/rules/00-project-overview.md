@@ -20,9 +20,10 @@ trigger: always_on
 - `data-pipeline/pipeline/`: 공개 번들 서버(`server.py`, `:18090`), 관리자 웹 서버(`admin_server.py`, `:18091`), 파서·병합·지오코더·SQLite DB·번들 빌더·알림
 - `data-pipeline/pipeline/admin_ui/`: 5개 탭 내부 관리자 대시보드 정적 파일
 - `data-pipeline/scripts/generate_seed.py`: SQLite 마스터 DB → 안드로이드 `seed_stores.json` 생성 CLI
-- **민감 설정 파일 (Git 미추적, 키 이름과 상대 경로만 참조)**:
-  - Android: `local.properties` 또는 `secrets/android/local.secrets.properties` (예시: `local.properties.example` — `KAKAO_NATIVE_APP_KEY`, `DATA_MANIFEST_URL`)
-  - Data Server: Docker 운영 시 `${DATA_DIR}/jeonnam-culturemap-server.env` (라즈베리파이 호스트 `/usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env`, `docker-entrypoint.sh`가 자동 로드; 로컬 `pipeline.server` 직접 실행 시에는 셸 환경변수로 주입하며 로컬 보관용 `data-pipeline/jeonnam-culturemap-server.env`는 Git 미추적, 예시: `data-pipeline/jeonnam-culturemap-server.env.example` — `KAKAO_REST_API_KEY`, `ADMIN_PASSWORD_HASH`, `NOTIFY_API_URL`, `NOTIFY_APP_KEY`)
+- `secrets/`: Private Git 서브모듈 (`DarkKaiser/jeonnam-culturemap-secrets`). 민감 설정 파일 보관
+- **민감 설정 파일 (키 이름과 상대 경로만 참조)**:
+  - Android: `secrets/android/local.secrets.properties` 또는 루트 `local.properties` (로드 우선순위: `local.properties` → `secrets/android/local.secrets.properties` → 환경변수, 예시: `local.properties.example` — `KAKAO_NATIVE_APP_KEY`, `DATA_MANIFEST_URL`)
+  - Data Server: `secrets/jeonnam-culturemap-server.운영.env` / `secrets/jeonnam-culturemap-server.개발.env` 및 `secrets/docker-compose.yml` (Docker 운영 시 라즈베리파이 호스트 `/usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env`에 배치되어 `docker-entrypoint.sh`가 자동 로드; 예시: `data-pipeline/jeonnam-culturemap-server.env.example` — `KAKAO_REST_API_KEY`, `ADMIN_PASSWORD_HASH`, `NOTIFY_API_URL`, `NOTIFY_APP_KEY`)
 
 ## 실제 실행·빌드·테스트 명령어
 - **Android 단위 테스트 및 디버그 빌드** (루트에서 실행):

@@ -52,7 +52,9 @@ sudo chown -R 1000:1000 /usr/local/docker/jeonnam-culturemap
 
 ### 2. 운영 `.env` 및 `docker-compose.yml` 배치
 
-1. `jeonnam-culturemap-server.env.example`을 `/usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env`로 복사하고 아래 필수 값을 채웁니다.
+민감 설정과 운영 Compose 파일은 Private 서브모듈(`secrets/`, `DarkKaiser/jeonnam-culturemap-secrets`)로 관리되며, **Docker 이미지에는 포함되지 않고** 호스트 볼륨(`/data`)에서 런타임으로 로드됩니다.
+
+1. `secrets/jeonnam-culturemap-server.운영.env`(템플릿: `jeonnam-culturemap-server.env.example`)에 아래 필수 값을 입력해 `secrets` 저장소에 보관하고, 라즈베리파이의 `/usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env`에 배치합니다.
    - `KAKAO_REST_API_KEY`: 카카오 로컬 API REST 키
    - `ADMIN_PASSWORD_HASH`: PBKDF2-SHA256 해시 (`data-pipeline/`에서 `python -m pipeline.admin_auth --hash-password` 또는 컨테이너 내 `docker exec -it jeonnam-culturemap-server python -m pipeline.admin_auth --hash-password` 실행)
    - `NOTIFY_API_URL`, `NOTIFY_APP_KEY`: `notify-server` 연동 시 입력 (`NOTIFY_API_URL`은 베이스 주소가 아닌 전체 엔드포인트 경로 `http(s)://<호스트>/api/v1/notifications` 형식으로 지정)
@@ -61,22 +63,21 @@ sudo chown -R 1000:1000 /usr/local/docker/jeonnam-culturemap
    sudo chown 1000:1000 /usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env
    sudo chmod 600 /usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env
    ```
-3. `docker-compose.yml` 예시:
+3. `secrets/docker-compose.yml`을 라즈베리파이의 `/usr/local/docker/jeonnam-culturemap/docker-compose.yml`에 배치합니다.
    ```yaml
    services:
      jeonnam-culturemap-server:
        image: ghcr.io/darkkaiser/jeonnam-culturemap-server:latest
        container_name: jeonnam-culturemap-server
-       restart: unless-stopped
+       restart: always
+       stop_grace_period: 25s
        ports:
          - "18090:18090"
          - "18091:18091"
        volumes:
          - /usr/local/docker/jeonnam-culturemap:/data
        environment:
-         - DATA_DIR=/data
-         - SERVER_PORT=18090
-         - ADMIN_PORT=18091
+         - TZ=Asia/Seoul
    ```
 
 ### 3. Nginx Proxy Manager (NPM) 연결

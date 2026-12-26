@@ -10,6 +10,7 @@
 | --- | --- |
 | `app/` | 안드로이드 네이티브 앱 (`com.darkkaiser.jeonnamculturemap`, Kotlin 2.2 + Jetpack Compose + Kakao Maps SDK v2 `2.15.2` + Room + Hilt, `minSdk 26` / `targetSdk 35`) |
 | `data-pipeline/` | 라즈베리파이 단일 Docker 컨테이너 데이터 서버 (`ghcr.io/darkkaiser/jeonnam-culturemap-server`, Python 3.12 + 공개 번들 API `:18090` + 내부 LAN 전용 관리자 웹 대시보드 `:18091` + SQLite WAL 마스터 DB + `notify-server` 알림) |
+| `secrets/` | Private Git 서브모듈 (`DarkKaiser/jeonnam-culturemap-secrets`, 안드로이드 로컬 키 및 데이터 서버 운영/개발 `.env`·`docker-compose.yml` 관리) |
 | `.github/workflows/` | GitHub Actions ARM64 테스트·Docker 빌드·GHCR 푸시·라즈베리파이 SSH 자동 배포 |
 
 ---
@@ -49,7 +50,15 @@
 
 ## 시작하기
 
-### 1. 데이터 서버 로컬 실행 및 테스트
+### 1. 저장소 클론 (서브모듈 포함)
+
+```bash
+git clone --recursive <저장소 URL>
+# 이미 클론한 경우 서브모듈 초기화
+git submodule update --init --recursive
+```
+
+### 2. 데이터 서버 로컬 실행 및 테스트
 
 ```powershell
 cd data-pipeline
@@ -67,11 +76,12 @@ $env:ADMIN_PASSWORD = "dev-password"
 # 관리자 웹: http://localhost:18091 (admin / dev-password)
 ```
 
-### 2. 안드로이드 앱 (`app/`)
+### 3. 안드로이드 앱 (`app/`)
 
-1. `local.properties.example`을 참고하여 `local.properties` (또는 `secrets/android/local.secrets.properties`)에 아래 키를 입력합니다.
+1. `secrets/android/local.secrets.properties` (또는 루트 `local.properties`, 템플릿: `local.properties.example`)에 아래 키를 입력합니다.
    - `KAKAO_NATIVE_APP_KEY`: 카카오 디벨로퍼스 네이티브 앱 키 (패키지명 `com.darkkaiser.jeonnamculturemap` 등록)
    - `DATA_MANIFEST_URL`: 데이터 서버 `manifest.json` HTTPS URL
+   - 로드 우선순위: `local.properties` → `secrets/android/local.secrets.properties` → 환경변수
    - 새 환경에서 CLI 빌드를 실행하려면 Android Studio로 프로젝트를 1회 열어 `local.properties`에 `sdk.dir`을 자동 생성하거나 `ANDROID_HOME` 환경변수를 설정합니다.
 2. 빌드 및 단위 테스트:
    ```powershell
