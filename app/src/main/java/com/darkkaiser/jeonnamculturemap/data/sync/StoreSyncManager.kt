@@ -155,11 +155,11 @@ class StoreSyncManager(
 
                 val manifest = initialFetch.manifest
                 val responseEtag = initialFetch.etag
-                manifest.policyInfo?.let { metadataStore.updatePolicyInfo(it) }
 
                 if (manifest.schemaVersion !in 1..SUPPORTED_SCHEMA_VERSION) {
                     return@withContext SyncResult.Failed("지원하지 않는 스키마 버전(v${manifest.schemaVersion})입니다.")
                 }
+                manifest.policyInfo?.let { metadataStore.updatePolicyInfo(it) }
                 if (!force && currentMeta.version == manifest.version && hasLocalData) {
                     metadataStore.updateMetadata(
                         currentMeta.copy(

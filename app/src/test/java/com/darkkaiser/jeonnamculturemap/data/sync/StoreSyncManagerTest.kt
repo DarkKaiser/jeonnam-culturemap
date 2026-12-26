@@ -340,4 +340,45 @@ class StoreSyncManagerTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `지원하지 않는 schemaVersion 응답이면 기존 policyInfo를 덮어쓰지 않고 동기화를 실패 처리한다`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val manifestJson = """
+                {
+                  "schemaVersion": 2,
+                  "version": "20270101-1",
+                  "policyInfo": {
+                    "programYear": 2027,
+                    "noticeBanner": "미지원 스키마 공지"
+                  }
+                }
+            """.trimIndent()
+            server.enqueue(MockResponse().setResponseCode(200).setBody(manifestJson))
+
+            val metaStore = FakeMetaStore().apply {
+                updatePolicyInfo(PolicyInfo(programYear = 2026, noticeBanner = "기존 공지"))
+            }
+            val manager = StoreSyncManager(
+                localWriter = FakeWriter(),
+                metadataStore = metaStore,
+                seedProvider = object : SeedJsonProvider {
+                    override suspend fun readSeedJson(): String = "[]"
+                },
+                okHttpClient = OkHttpClient(),
+                json = Json { ignoreUnknownKeys = true },
+                manifestUrl = server.url("/manifest.json").toString(),
+            )
+
+            val res = manager.syncFromRemote(force = true)
+            assertTrue(res is SyncResult.Failed)
+            assertTrue((res as SyncResult.Failed).message.contains("스키마 버전"))
+            assertEquals(2026, metaStore.currentPolicy().programYear)
+            assertEquals("기존 공지", metaStore.currentPolicy().noticeBanner)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

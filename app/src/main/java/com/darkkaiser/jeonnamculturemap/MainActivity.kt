@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
             }
 
             DisposableEffect(darkTheme) {
+                val defaultLightNavDarkScrim = Color.argb(0x80, 0x1b, 0x1b, 0x1b)
                 enableEdgeToEdge(
                     statusBarStyle = if (darkTheme) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -42,7 +43,7 @@ class MainActivity : ComponentActivity() {
                     navigationBarStyle = if (darkTheme) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
                     } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                        SystemBarStyle.light(Color.TRANSPARENT, defaultLightNavDarkScrim)
                     },
                 )
                 onDispose {}

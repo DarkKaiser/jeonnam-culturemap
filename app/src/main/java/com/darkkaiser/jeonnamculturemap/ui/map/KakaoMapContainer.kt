@@ -136,14 +136,14 @@ fun KakaoMapContainer(
 
     val mapView = remember(retryNonce) { MapView(context) }
     val mainHandler = remember(retryNonce) { Handler(Looper.getMainLooper()) }
-    var isMapStarted by remember(retryNonce) { mutableStateOf(false) }
+    val mapLifecycle = remember(retryNonce) { MapLifecycleGate() }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val boundNonce = retryNonce
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> if (isMapStarted) runCatching { mapView.resume() }
-                Lifecycle.Event.ON_PAUSE -> if (isMapStarted) runCatching { mapView.pause() }
+                Lifecycle.Event.ON_RESUME -> mapLifecycle.resumeIfNeeded { mapView.resume() }
+                Lifecycle.Event.ON_PAUSE -> mapLifecycle.pauseIfNeeded { mapView.pause() }
                 Lifecycle.Event.ON_DESTROY -> if (boundNonce == currentRetryNonce) overlayController.clear()
                 else -> Unit
             }
@@ -153,13 +153,10 @@ fun KakaoMapContainer(
             lifecycleOwner.lifecycle.removeObserver(observer)
             mainHandler.removeCallbacksAndMessages(null)
             if (boundNonce == currentRetryNonce) overlayController.clear()
-            runCatching {
-                if (isMapStarted) {
-                    mapView.pause()
-                    mapView.finish()
-                }
-            }
-            isMapStarted = false
+            mapLifecycle.finishIfStarted(
+                onPause = { mapView.pause() },
+                onFinish = { mapView.finish() },
+            )
         }
     }
 
@@ -237,7 +234,7 @@ fun KakaoMapContainer(
                                 override fun onMapDestroy() {
                                     mainHandler.post {
                                         if (boundNonce == currentRetryNonce) {
-                                            isMapStarted = false
+                                            mapLifecycle.markDestroyed()
                                             overlayController.clear()
                                             kakaoMapRef = null
                                         }
@@ -308,9 +305,9 @@ fun KakaoMapContainer(
                                 }
                             },
                         )
-                        isMapStarted = true
+                        mapLifecycle.markStarted()
                         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                            resume()
+                            mapLifecycle.resumeIfNeeded { resume() }
                         }
                     }
                 },
@@ -393,6 +390,45 @@ private fun extractViewportBounds(kakaoMap: KakaoMap, centerLat: Double, centerL
     }
     val half = 0.015 * 2.0.pow((14.0 - zoom).coerceIn(-4.0, 6.0))
     return GeoBounds(centerLat - half, centerLat + half, centerLng - half, centerLng + half)
+}
+
+internal class MapLifecycleGate {
+    var started: Boolean = false
+        private set
+    var resumed: Boolean = false
+        private set
+
+    fun markStarted() {
+        started = true
+    }
+
+    fun markDestroyed() {
+        started = false
+        resumed = false
+    }
+
+    fun resumeIfNeeded(onResume: () -> Unit) {
+        if (!started || resumed) return
+        if (runCatching(onResume).isSuccess) {
+            resumed = true
+        }
+    }
+
+    fun pauseIfNeeded(onPause: () -> Unit) {
+        if (!started || !resumed) return
+        runCatching(onPause)
+        resumed = false
+    }
+
+    fun finishIfStarted(onPause: () -> Unit, onFinish: () -> Unit) {
+        if (!started) return
+        if (resumed) {
+            runCatching(onPause)
+            resumed = false
+        }
+        runCatching(onFinish)
+        started = false
+    }
 }
 
 internal fun computeBoundsFromCorners(corners: List<LatLngPoint>): GeoBounds? {

@@ -29,4 +29,44 @@ class KakaoMapContainerTest {
     fun `꼭짓점 목록이 비어 있으면 null을 반환한다`() {
         assertNull(computeBoundsFromCorners(emptyList()))
     }
+
+    @Test
+    fun `MapLifecycleGate는 resume 중복 호출을 막고 pause와 finish를 1대1로 호출한다`() {
+        val gate = MapLifecycleGate()
+        var resumeCount = 0
+        var pauseCount = 0
+        var finishCount = 0
+
+        // start 이전 호출은 무시
+        gate.resumeIfNeeded { resumeCount++ }
+        gate.pauseIfNeeded { pauseCount++ }
+        assertEquals(0, resumeCount)
+        assertEquals(0, pauseCount)
+
+        // factory에서 start + resume 직후 Lifecycle ON_RESUME이 재전달돼도 1회만 resume
+        gate.markStarted()
+        gate.resumeIfNeeded { resumeCount++ }
+        gate.resumeIfNeeded { resumeCount++ }
+        assertEquals(1, resumeCount)
+
+        // pause 후 다시 resume하면 1회 추가
+        gate.pauseIfNeeded { pauseCount++ }
+        gate.pauseIfNeeded { pauseCount++ }
+        assertEquals(1, pauseCount)
+
+        gate.resumeIfNeeded { resumeCount++ }
+        assertEquals(2, resumeCount)
+
+        // dispose 시 resumed 상태이면 pause 후 finish 각 1회 호출, 재호출 시 무시
+        gate.finishIfStarted(
+            onPause = { pauseCount++ },
+            onFinish = { finishCount++ },
+        )
+        gate.finishIfStarted(
+            onPause = { pauseCount++ },
+            onFinish = { finishCount++ },
+        )
+        assertEquals(2, pauseCount)
+        assertEquals(1, finishCount)
+    }
 }
