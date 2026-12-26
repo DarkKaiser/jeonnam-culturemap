@@ -6,6 +6,7 @@ import com.darkkaiser.jeonnamculturemap.data.preferences.AppPreferencesStore
 import com.darkkaiser.jeonnamculturemap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamculturemap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamculturemap.data.sync.SyncResult
+import com.darkkaiser.jeonnamculturemap.data.sync.SyncStage
 import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamculturemap.domain.model.BookmarkSortOption
 import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
@@ -85,6 +86,9 @@ class MainMapViewModel @Inject constructor(
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _isManualSyncing = MutableStateFlow(false)
+    val isManualSyncing: StateFlow<Boolean> = _isManualSyncing.asStateFlow()
 
     private val _syncProgress = MutableStateFlow(SyncProgress())
     val syncProgress: StateFlow<SyncProgress> = _syncProgress.asStateFlow()
@@ -440,6 +444,13 @@ class MainMapViewModel @Inject constructor(
         if (_isSyncing.value) return
         viewModelScope.launch {
             _isSyncing.value = true
+            _isManualSyncing.value = force
+            _syncProgress.value = SyncProgress(
+                stage = SyncStage.CHECKING_MANIFEST,
+                progress = 0f,
+                message = "최신 사용처 데이터 확인 중...",
+                isIndeterminate = true,
+            )
             _syncStatusMessage.value = null
             _isSyncStatusError.value = false
             val res = repository.syncFromRemote(force = force) { _syncProgress.value = it }
@@ -476,6 +487,7 @@ class MainMapViewModel @Inject constructor(
                 is SyncResult.SeedLoaded -> Unit
             }
             _isSyncing.value = false
+            _isManualSyncing.value = false
         }
     }
 
@@ -538,13 +550,18 @@ class MainMapViewModel @Inject constructor(
         _onlyUngeocoded.value = enabled
     }
 
-    fun resetAllFilters() {
-        _searchQuery.value = ""
+    /** 검색어는 유지하고 업종·시군·즐겨찾기·위치 미확인·일시적 카드사 필터만 초기화 */
+    fun resetExtraFilters() {
         _selectedCategories.value = emptySet()
         _selectedSigungu.value = null
         _onlyBookmarked.value = false
         _onlyUngeocoded.value = false
         _cardIssuerOverride.value = null
+    }
+
+    fun resetAllFilters() {
+        _searchQuery.value = ""
+        resetExtraFilters()
     }
 
     fun moveToJeonnamOverview() {

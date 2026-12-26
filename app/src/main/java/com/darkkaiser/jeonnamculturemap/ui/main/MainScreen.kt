@@ -9,6 +9,11 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -77,6 +82,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -197,6 +203,7 @@ fun MainScreen(viewModel: MainMapViewModel) {
     val syncMetadata by viewModel.syncMetadata.collectAsStateWithLifecycle()
     val policyInfo by viewModel.policyInfo.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val isManualSyncing by viewModel.isManualSyncing.collectAsStateWithLifecycle()
     val syncStatusMessage by viewModel.syncStatusMessage.collectAsStateWithLifecycle()
     val isSyncStatusError by viewModel.isSyncStatusError.collectAsStateWithLifecycle()
     val syncNoticeMessage by viewModel.syncNoticeMessage.collectAsStateWithLifecycle()
@@ -493,12 +500,16 @@ fun MainScreen(viewModel: MainMapViewModel) {
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // 상단 검색바 + 공지 배너 + 카드사/시군/즐겨찾기/업종 필터
+            // 상단 검색바 + 동기화 진행 표시 + 공지 배너 + 카드사/시군/즐겨찾기/업종 필터
+            val activePreview = previewStore
+            val isCompactHeight = LocalConfiguration.current.screenHeightDp < 520
+            val hideTopOverlayExtras = isCompactHeight && activePreview != null && selectedStore == null
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = if (isCompactHeight) 6.dp else 10.dp),
             ) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -506,256 +517,319 @@ fun MainScreen(viewModel: MainMapViewModel) {
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Outlined.Menu, contentDescription = "메뉴")
-                        }
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clickable { openSearchOverlay() }
-                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                Icons.Outlined.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Outlined.Menu, contentDescription = "메뉴")
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable { openSearchOverlay() }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = searchQuery.ifBlank { "전남청년 문화복지카드 사용처 검색" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (searchQuery.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(onClick = { viewModel.onSearchQueryChange("") }) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "검색어 지우기")
+                                }
+                            }
+                            if (deadlineInfo.isUrgent) {
+                                Surface(
+                                    onClick = { showGuideSheet = true },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = "마감 ${deadlineInfo.badgeText}, 이용 안내 열기"
+                                        }
+                                        .padding(end = 4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Info,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = deadlineInfo.badgeText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            } else {
+                                IconButton(onClick = { showGuideSheet = true }) {
+                                    Icon(
+                                        Icons.Outlined.Info,
+                                        contentDescription = "이용 안내",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isSyncing) {
+                            if (syncProgress.isIndeterminate) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = { syncProgress.progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 메뉴에서 수동 동기화 실행 시 메인 화면 진행 상태 배너 표시
+                AnimatedVisibility(
+                    visible = isSyncing && isManualSyncing && !showGuideSheet && !hideTopOverlayExtras,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.95f),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = searchQuery.ifBlank { "전남청년 문화복지카드 사용처 검색" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (searchQuery.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                text = syncProgress.message.ifBlank { "최신 사용처 데이터를 동기화하는 중..." },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (searchQuery.isNotBlank()) {
-                            IconButton(onClick = { viewModel.onSearchQueryChange("") }) {
-                                Icon(Icons.Outlined.Close, contentDescription = "검색어 지우기")
-                            }
-                        }
-                        if (deadlineInfo.isUrgent) {
+                    }
+                }
+
+                // 가로 모드·저높이 화면에서 프리뷰 카드가 열려 있으면 공지 배너와 2줄 필터를 접어 겹침 방지
+                AnimatedVisibility(
+                    visible = !hideTopOverlayExtras,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // 원격 공지 배너 (관리자 웹에서 설정 시 표시)
+                        if (policyInfo.noticeBanner.isNotBlank() && !bannerDismissed) {
+                            Spacer(modifier = Modifier.height(6.dp))
                             Surface(
-                                onClick = { showGuideSheet = true },
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shadowElevation = 2.dp,
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .semantics(mergeDescendants = true) {
-                                        contentDescription = "마감 ${deadlineInfo.badgeText}, 이용 안내 열기"
-                                    }
-                                    .padding(end = 4.dp),
+                                    .fillMaxWidth()
+                                    .clickable { showGuideSheet = true },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Info,
+                                        Icons.Outlined.Campaign,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = deadlineInfo.badgeText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        fontWeight = FontWeight.Bold,
+                                        text = policyInfo.noticeBanner,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(vertical = 6.dp),
                                     )
+                                    IconButton(onClick = { bannerDismissed = true }) {
+                                        Icon(
+                                            Icons.Outlined.Close,
+                                            contentDescription = "공지 닫기",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
-                        } else {
-                            IconButton(onClick = { showGuideSheet = true }) {
-                                Icon(
-                                    Icons.Outlined.Info,
-                                    contentDescription = "이용 안내",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
                         }
-                    }
-                }
 
-                // 원격 공지 배너 (관리자 웹에서 설정 시 표시)
-                if (policyInfo.noticeBanner.isNotBlank() && !bannerDismissed) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showGuideSheet = true },
-                    ) {
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // 지도·스카이뷰 위에서도 선명하게 보이도록 불투명/반투명 Surface 칩 스타일 적용
+                        val mapChipColors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            labelColor = MaterialTheme.colorScheme.onSurface,
+                            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        val mapChipElevation = FilterChipDefaults.elevatedFilterChipElevation(elevation = 2.dp)
+                        val mapChipBorder = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
+                        )
+
+                        // 1줄: (활성 시 초기화) + 카드사 필터 + 시·군 선택 + 즐겨찾기만 보기
                         Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                Icons.Outlined.Campaign,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
+                            if (hasActiveFilters) {
+                                AssistChip(
+                                    onClick = { viewModel.resetAllFilters() },
+                                    colors = AssistChipDefaults.assistChipColors(
+                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                        labelColor = MaterialTheme.colorScheme.onSurface,
+                                        leadingIconContentColor = MaterialTheme.colorScheme.primary,
+                                    ),
+                                    elevation = AssistChipDefaults.elevatedAssistChipElevation(elevation = 2.dp),
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.RestartAlt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                    label = { Text("초기화") },
+                                )
+                            }
+
+                            CardIssuerFilter.entries.forEach { issuer ->
+                                val isSelected = cardIssuer == issuer
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { viewModel.selectCardIssuer(issuer) },
+                                    colors = mapChipColors,
+                                    elevation = mapChipElevation,
+                                    border = if (isSelected) null else mapChipBorder,
+                                    leadingIcon = if (issuer != CardIssuerFilter.ALL) {
+                                        { Icon(Icons.Outlined.CreditCard, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                                    } else null,
+                                    label = { Text(issuer.shortLabel) },
+                                )
+                            }
+
+                            val sigunguSelected = selectedSigungu != null
+                            FilterChip(
+                                selected = sigunguSelected,
+                                onClick = { showSigunguSheet = true },
+                                colors = mapChipColors,
+                                elevation = mapChipElevation,
+                                border = if (sigunguSelected) null else mapChipBorder,
+                                label = { Text(selectedSigungu ?: "전남 22개 시·군") },
+                                trailingIcon = {
+                                    Icon(
+                                        Icons.Outlined.ExpandMore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = policyInfo.noticeBanner,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(vertical = 6.dp),
+
+                            FilterChip(
+                                selected = onlyBookmarked,
+                                onClick = { viewModel.toggleOnlyBookmarked() },
+                                colors = mapChipColors,
+                                elevation = mapChipElevation,
+                                border = if (onlyBookmarked) null else mapChipBorder,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (onlyBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(if (bookmarkCount > 0) "즐겨찾기 ($bookmarkCount)" else "즐겨찾기")
+                                },
                             )
-                            IconButton(onClick = { bannerDismissed = true }) {
-                                Icon(
-                                    Icons.Outlined.Close,
-                                    contentDescription = "공지 닫기",
-                                    modifier = Modifier.size(18.dp),
+                        }
+
+                        // 2줄: 8개 업종 필터 칩
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val allCatsSelected = selectedCategories.isEmpty()
+                            FilterChip(
+                                selected = allCatsSelected,
+                                onClick = { viewModel.clearCategories() },
+                                colors = mapChipColors,
+                                elevation = mapChipElevation,
+                                border = if (allCatsSelected) null else mapChipBorder,
+                                label = { Text("전체 업종") },
+                            )
+                            StoreCategory.entries.forEach { cat ->
+                                val catSelected = cat in selectedCategories
+                                FilterChip(
+                                    selected = catSelected,
+                                    onClick = { viewModel.toggleCategory(cat) },
+                                    colors = mapChipColors,
+                                    elevation = mapChipElevation,
+                                    border = if (catSelected) null else mapChipBorder,
+                                    leadingIcon = {
+                                        Icon(cat.icon, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    },
+                                    label = { Text(cat.shortLabel) },
                                 )
                             }
                         }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // 지도·스카이뷰 위에서도 선명하게 보이도록 불투명/반투명 Surface 칩 스타일 적용
-                val mapChipColors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                    labelColor = MaterialTheme.colorScheme.onSurface,
-                    iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-                val mapChipElevation = FilterChipDefaults.elevatedFilterChipElevation(elevation = 2.dp)
-                val mapChipBorder = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = false,
-                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
-                )
-
-                // 1줄: (활성 시 초기화) + 카드사 필터 + 시·군 선택 + 즐겨찾기만 보기
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (hasActiveFilters) {
-                        AssistChip(
-                            onClick = { viewModel.resetAllFilters() },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                                labelColor = MaterialTheme.colorScheme.onSurface,
-                                leadingIconContentColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            elevation = AssistChipDefaults.elevatedAssistChipElevation(elevation = 2.dp),
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.RestartAlt,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = { Text("초기화") },
-                        )
-                    }
-
-                    CardIssuerFilter.entries.forEach { issuer ->
-                        val isSelected = cardIssuer == issuer
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { viewModel.selectCardIssuer(issuer) },
-                            colors = mapChipColors,
-                            elevation = mapChipElevation,
-                            border = if (isSelected) null else mapChipBorder,
-                            leadingIcon = if (issuer != CardIssuerFilter.ALL) {
-                                { Icon(Icons.Outlined.CreditCard, contentDescription = null, modifier = Modifier.size(15.dp)) }
-                            } else null,
-                            label = { Text(issuer.shortLabel) },
-                        )
-                    }
-
-                    val sigunguSelected = selectedSigungu != null
-                    FilterChip(
-                        selected = sigunguSelected,
-                        onClick = { showSigunguSheet = true },
-                        colors = mapChipColors,
-                        elevation = mapChipElevation,
-                        border = if (sigunguSelected) null else mapChipBorder,
-                        label = { Text(selectedSigungu ?: "전남 22개 시·군") },
-                        trailingIcon = {
-                            Icon(
-                                Icons.Outlined.ExpandMore,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                    )
-
-                    FilterChip(
-                        selected = onlyBookmarked,
-                        onClick = { viewModel.toggleOnlyBookmarked() },
-                        colors = mapChipColors,
-                        elevation = mapChipElevation,
-                        border = if (onlyBookmarked) null else mapChipBorder,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (onlyBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        },
-                        label = {
-                            Text(if (bookmarkCount > 0) "즐겨찾기 ($bookmarkCount)" else "즐겨찾기")
-                        },
-                    )
-                }
-
-                // 2줄: 8개 업종 필터 칩
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val allCatsSelected = selectedCategories.isEmpty()
-                    FilterChip(
-                        selected = allCatsSelected,
-                        onClick = { viewModel.clearCategories() },
-                        colors = mapChipColors,
-                        elevation = mapChipElevation,
-                        border = if (allCatsSelected) null else mapChipBorder,
-                        label = { Text("전체 업종") },
-                    )
-                    StoreCategory.entries.forEach { cat ->
-                        val catSelected = cat in selectedCategories
-                        FilterChip(
-                            selected = catSelected,
-                            onClick = { viewModel.toggleCategory(cat) },
-                            colors = mapChipColors,
-                            elevation = mapChipElevation,
-                            border = if (catSelected) null else mapChipBorder,
-                            leadingIcon = {
-                                Icon(cat.icon, contentDescription = null, modifier = Modifier.size(15.dp))
-                            },
-                            label = { Text(cat.shortLabel) },
-                        )
                     }
                 }
             }
@@ -766,8 +840,6 @@ fun MainScreen(viewModel: MainMapViewModel) {
             val hasUserLocation = userLocation != null
             val inactiveFabContainer = MaterialTheme.colorScheme.surface
             val inactiveFabContent = MaterialTheme.colorScheme.onSurface
-            val activePreview = previewStore
-            val isCompactHeight = LocalConfiguration.current.screenHeightDp < 520
             val showZoomControls = activePreview == null && !isCompactHeight
 
             Column(
@@ -886,6 +958,7 @@ fun MainScreen(viewModel: MainMapViewModel) {
                         activeCardIssuer = cardIssuer,
                         externalMapPreference = externalMapPref,
                         travelMode = travelMode,
+                        compact = isCompactHeight,
                         onOpenDetail = { viewModel.selectStore(activePreview) },
                         onToggleBookmark = {
                             viewModel.toggleBookmark(activePreview.id) { nowBookmarked ->
@@ -902,7 +975,10 @@ fun MainScreen(viewModel: MainMapViewModel) {
                         },
                         onNavigateError = { showMessage(it) },
                         onDismiss = { viewModel.clearMapSelection() },
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(
+                            horizontal = 12.dp,
+                            vertical = if (isCompactHeight) 6.dp else 12.dp,
+                        ),
                     )
                 } else {
                     Box(
@@ -958,6 +1034,7 @@ fun MainScreen(viewModel: MainMapViewModel) {
             onToggleOnlyUngeocoded = { viewModel.toggleOnlyUngeocoded() },
             onChangeSortOption = { viewModel.setSortOption(it) },
             onRequestLocation = { requestMyLocation(moveCamera = false) },
+            onResetExtraFilters = { viewModel.resetExtraFilters() },
             onResetFilters = {
                 searchCommittedInOverlay = true
                 viewModel.resetAllFilters()
@@ -1478,6 +1555,7 @@ private fun StorePreviewCard(
     activeCardIssuer: CardIssuerFilter,
     externalMapPreference: ExternalMapPreference,
     travelMode: TravelMode,
+    compact: Boolean = false,
     onOpenDetail: () -> Unit,
     onToggleBookmark: () -> Unit,
     onNavigateError: (String) -> Unit,
@@ -1507,7 +1585,15 @@ private fun StorePreviewCard(
         colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .let { base -> if (compact) base.heightIn(max = 188.dp).verticalScroll(rememberScrollState()) else base }
+                .padding(
+                    horizontal = if (compact) 12.dp else 16.dp,
+                    vertical = if (compact) 8.dp else 12.dp,
+                ),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1554,7 +1640,7 @@ private fun StorePreviewCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
             Text(
                 text = store.address.ifBlank { store.sigungu },
                 style = MaterialTheme.typography.bodySmall,
@@ -1564,7 +1650,7 @@ private fun StorePreviewCard(
             )
 
             if (isCardMismatch) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Outlined.WarningAmber,
@@ -1583,7 +1669,7 @@ private fun StorePreviewCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (compact) 6.dp else 10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

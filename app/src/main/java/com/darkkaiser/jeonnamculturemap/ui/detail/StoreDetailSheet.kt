@@ -133,7 +133,7 @@ fun StoreDetailSheet(
             val result = snackbarHostState.showSnackbar(
                 message = message,
                 actionLabel = actionLabel,
-                duration = SnackbarDuration.Short,
+                duration = if (actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short,
             )
             if (result == SnackbarResult.ActionPerformed) {
                 onAction?.invoke()
@@ -546,11 +546,19 @@ fun StoreDetailSheet(
                     if (note.isNotBlank()) {
                         TextButton(
                             onClick = {
+                                val previousNote = note
                                 noteDraft = ""
                                 onSaveNote("")
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
-                                showFeedback("메모가 삭제되었습니다.")
+                                showFeedback(
+                                    message = "메모가 삭제되었습니다.",
+                                    actionLabel = "실행 취소",
+                                    onAction = {
+                                        noteDraft = previousNote
+                                        onSaveNote(previousNote)
+                                    },
+                                )
                             },
                         ) {
                             Icon(
@@ -588,12 +596,22 @@ fun StoreDetailSheet(
                     val isClearingSavedNote = noteDraft.isBlank() && note.isNotBlank()
                     Button(
                         onClick = {
+                            val previousNote = note
                             onSaveNote(noteDraft)
                             keyboardController?.hide()
                             focusManager.clearFocus()
-                            showFeedback(
-                                if (noteDraft.isBlank()) "메모가 삭제되었습니다." else "메모가 저장되었습니다.",
-                            )
+                            if (isClearingSavedNote) {
+                                showFeedback(
+                                    message = "메모가 삭제되었습니다.",
+                                    actionLabel = "실행 취소",
+                                    onAction = {
+                                        noteDraft = previousNote
+                                        onSaveNote(previousNote)
+                                    },
+                                )
+                            } else {
+                                showFeedback("메모가 저장되었습니다.")
+                            }
                         },
                         enabled = hasUnsavedNote,
                     ) {

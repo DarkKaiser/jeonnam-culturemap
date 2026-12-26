@@ -105,6 +105,7 @@ fun SearchOverlayScreen(
     onToggleOnlyUngeocoded: () -> Unit,
     onChangeSortOption: (SortOption) -> Unit,
     onRequestLocation: () -> Unit,
+    onResetExtraFilters: () -> Unit,
     onResetFilters: () -> Unit,
     onSelectRecent: (String) -> Unit,
     onDeleteRecent: (String) -> Unit,
@@ -230,7 +231,7 @@ fun SearchOverlayScreen(
             ) {
                 if (hasActiveExtraFilters) {
                     AssistChip(
-                        onClick = onResetFilters,
+                        onClick = onResetExtraFilters,
                         leadingIcon = {
                             Icon(
                                 Icons.Outlined.RestartAlt,
@@ -238,7 +239,7 @@ fun SearchOverlayScreen(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        label = { Text("초기화") },
+                        label = { Text("필터 초기화") },
                     )
                 }
                 CardIssuerFilter.entries.forEach { issuer ->
