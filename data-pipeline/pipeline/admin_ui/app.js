@@ -343,6 +343,7 @@ async function executePublishBundle(triggerBtn) {
 
 function populateMetaSelects() {
   const sgIds = ["upDefaultSigungu", "stSigungu", "flSigungu", "drSigungu", "addSigungu"];
+  const outsideEnabledIds = new Set(["stSigungu", "flSigungu", "drSigungu", "addSigungu"]);
   sgIds.forEach((id) => {
     const el = $(id);
     if (!el) return;
@@ -352,6 +353,12 @@ function populateMetaSelects() {
       opt.textContent = sg;
       el.appendChild(opt);
     });
+    if (outsideEnabledIds.has(id)) {
+      const opt = document.createElement("option");
+      opt.value = "전남 외";
+      opt.textContent = "전남 외";
+      el.appendChild(opt);
+    }
   });
 
   const multiGrid = $("upSelectedSigunguGrid");

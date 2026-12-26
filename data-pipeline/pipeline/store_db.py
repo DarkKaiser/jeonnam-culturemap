@@ -220,6 +220,7 @@ CREATE INDEX IF NOT EXISTS idx_stores_status_cards ON stores_master(status, supp
 CREATE INDEX IF NOT EXISTS idx_stores_status_geo ON stores_master(status, geocode_status);
 CREATE INDEX IF NOT EXISTS idx_stores_business_no ON stores_master(business_no) WHERE business_no IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_run_changes_run_type ON import_run_changes(run_id, change_type);
+CREATE INDEX IF NOT EXISTS idx_run_changes_store ON import_run_changes(store_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_geo_fail_store ON geocode_failures(store_id, id DESC);
 """
 

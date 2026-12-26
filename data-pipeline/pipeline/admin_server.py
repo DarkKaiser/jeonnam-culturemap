@@ -803,9 +803,14 @@ class AdminRequestHandler(
     ) -> None:
         with file_path.open("rb") as fp:
             st = os.fstat(fp.fileno())
-            self._send_headers_common(HTTPStatus.OK, content_type, st.st_size, extra_headers)
-            for chunk in iter(lambda: fp.read(65536), b""):
+            remaining = st.st_size
+            self._send_headers_common(HTTPStatus.OK, content_type, remaining, extra_headers)
+            while remaining > 0:
+                chunk = fp.read(min(65536, remaining))
+                if not chunk:
+                    break
                 self.wfile.write(chunk)
+                remaining -= len(chunk)
 
     def _redirect(self, location: str) -> None:
         self.close_connection = True

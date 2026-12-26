@@ -705,3 +705,47 @@ def test_audit_round4_relocated_address_clears_stale_coord_and_auth_error_preser
     assert relocated["longitude"] is None
     assert relocated["geocodeStatus"] == "failed"
     assert db.list_geocode_failures()["total"] == 1
+
+
+def test_run_changes_store_index_and_outside_jeonnam_filter(tmp_path: Path):
+    import sqlite3
+
+    db_path = tmp_path / "index_check.db"
+    db = CultureStoreDB(db_path)
+
+    with sqlite3.connect(str(db_path)) as conn:
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'import_run_changes'"
+            ).fetchall()
+        }
+        assert "idx_run_changes_store" in indexes
+
+        plan_rows = conn.execute(
+            """
+            EXPLAIN QUERY PLAN
+            SELECT c.run_id, c.change_type, c.card_summary, c.detail,
+                   r.filename, r.finished_at, r.started_at
+            FROM import_run_changes c
+            LEFT JOIN import_runs r ON r.id = c.run_id
+            WHERE c.store_id = ?
+            ORDER BY c.id DESC
+            LIMIT 10
+            """,
+            ("dummy-id",),
+        ).fetchall()
+        plan_text = " ".join(str(r[-1]) for r in plan_rows)
+        assert "idx_run_changes_store" in plan_text
+
+    # 시·군 미지정(자동 판별)으로 관외 주소 등록 시 '전남 외'로 분류 및 필터 조회 가능 검증
+    outside = db.create_manual_store(
+        name="광주 관외 테스트 서점",
+        category="BOOK_STATIONERY",
+        sigungu="",
+        address="광주광역시 동구 충장로 10",
+    )
+    assert outside["sigungu"] == "전남 외"
+    filtered = db.list_stores(sigungu="전남 외")
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["id"] == outside["id"]

@@ -357,7 +357,17 @@ function fillDrawer(s, { preserveBasic = false, preserveCoord = false } = {}) {
 
   if (!preserveBasic) {
     $("drName").value = s.name;
-    $("drSigungu").value = s.sigungu;
+    const sgSel = $("drSigungu");
+    if (
+      s.sigungu &&
+      !Array.from(sgSel.options).some((opt) => opt.value === s.sigungu)
+    ) {
+      const extraOpt = document.createElement("option");
+      extraOpt.value = s.sigungu;
+      extraOpt.textContent = s.sigungu;
+      sgSel.appendChild(extraOpt);
+    }
+    sgSel.value = s.sigungu;
     $("drCategory").value = s.category;
     $("drRawCategory").value = s.rawCategory || "";
     $("drAddress").value = s.address || "";

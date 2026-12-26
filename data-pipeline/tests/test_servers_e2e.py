@@ -525,3 +525,38 @@ def test_batch_regeocode_stops_on_auth_error_and_consecutive_transient(tmp_path:
         assert auth_client.calls == 1
     finally:
         srv.server_close()
+
+
+def test_send_file_stream_respects_initial_content_length_when_file_grows(tmp_path: Path):
+    import io
+    from pipeline.admin_server import AdminRequestHandler
+
+    log_file = tmp_path / "active.log"
+    initial_data = b"A" * 70_000
+    log_file.write_bytes(initial_data)
+
+    sent_headers: dict[str, int] = {}
+    appended = False
+
+    class _AppendingWriter(io.BytesIO):
+        def write(self, b):
+            nonlocal appended
+            if not appended:
+                appended = True
+                with log_file.open("ab") as afp:
+                    afp.write(b"EXTRA_APPENDED_LOG_LINE\n" * 100)
+            return super().write(b)
+
+    handler = object.__new__(AdminRequestHandler)
+    handler.wfile = _AppendingWriter()
+
+    def _fake_headers(status, content_type, content_length, extra_headers=None):
+        sent_headers["content_length"] = content_length
+
+    handler._send_headers_common = _fake_headers  # type: ignore[method-assign]
+    handler._send_file_stream(log_file, "text/plain; charset=utf-8")
+
+    body = handler.wfile.getvalue()
+    assert sent_headers["content_length"] == len(initial_data)
+    assert len(body) == len(initial_data)
+    assert body == initial_data
