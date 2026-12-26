@@ -99,7 +99,11 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
             timeout=5,
         )
         assert commit_res.status_code == 200
-        assert commit_res.json()["job"]["lastResult"]["addedCount"] == 1
+        commit_last = commit_res.json()["job"]["lastResult"]
+        assert commit_last["addedCount"] == 1
+        assert commit_last["geocodeFailedInRun"] == 1
+        assert len(commit_last["failedItems"]) == 1
+        assert commit_last["failedItems"][0]["name"] == "순천 중앙서점"
 
         # 미배포 변경 카운트 확인
         st_res = sess.get(f"{admin_url}/api/status", timeout=5).json()
@@ -149,7 +153,7 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert stores_res.status_code == 200
         store_id = stores_res.json()["items"][0]["id"]
 
-        # 일괄 수동보호 켜기
+        # 일괄 수동보호 켜기 및 지원 카드사 일괄 변경
         bulk_res = sess.post(
             f"{admin_url}/api/stores/bulk",
             headers={"X-CSRF-Token": csrf},
@@ -159,6 +163,17 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert bulk_res.status_code == 200
         assert bulk_res.json()["succeeded"] == 1
         assert bulk_res.json()["failed"] == 1
+
+        bulk_cards_res = sess.post(
+            f"{admin_url}/api/stores/bulk",
+            headers={"X-CSRF-Token": csrf},
+            json={"storeIds": [store_id], "action": "set_cards", "value": "BOTH"},
+            timeout=5,
+        )
+        assert bulk_cards_res.status_code == 200
+        assert bulk_cards_res.json()["succeeded"] == 1
+        updated_store = sess.get(f"{admin_url}/api/stores/{store_id}", timeout=5).json()["store"]
+        assert updated_store["supportGwangju"] is True and updated_store["supportNh"] is True
 
         # manualLocked=true / manualLocked=1 모두 조회 일치
         assert sess.get(f"{admin_url}/api/stores?manualLocked=true", timeout=5).json()["total"] == 1

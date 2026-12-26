@@ -850,12 +850,17 @@ class CultureStoreDB:
         if not unique_ids:
             raise ValueError("일괄 처리할 매장을 1곳 이상 선택해 주세요.")
         act = str(action or "").strip().lower()
-        if act not in ("delete", "restore", "set_lock", "set_category"):
+        if act not in ("delete", "restore", "set_lock", "set_category", "set_cards"):
             raise ValueError(f"지원하지 않는 일괄 작업입니다: {action}")
         if act == "set_category":
             cat_val = str(value or "").strip()
             if cat_val not in CATEGORY_BY_CODE:
                 raise ValueError(f"유효하지 않은 대표 업종 코드입니다: {cat_val}")
+        card_val = ""
+        if act == "set_cards":
+            card_val = str(value or "").strip().upper()
+            if card_val not in ("GWANGJU_BANK", "NH_CARD", "BOTH"):
+                raise ValueError(f"유효하지 않은 지원 카드사 값입니다: {value}")
 
         now = _now_kst_iso()
         succeeded = 0
@@ -901,6 +906,13 @@ class CultureStoreDB:
                     conn.execute(
                         "UPDATE stores_master SET category = ?, last_updated_at = ? WHERE id = ?",
                         (str(value).strip(), now, sid),
+                    )
+                elif act == "set_cards":
+                    gj = 1 if card_val in ("GWANGJU_BANK", "BOTH") else 0
+                    nh = 1 if card_val in ("NH_CARD", "BOTH") else 0
+                    conn.execute(
+                        "UPDATE stores_master SET support_gwangju = ?, support_nh = ?, last_updated_at = ? WHERE id = ?",
+                        (gj, nh, now, sid),
                     )
                 succeeded += 1
 

@@ -159,6 +159,17 @@ def test_filters_sorting_bulk_and_destructive_preview(tmp_path: Path):
     assert bulk_restore["succeeded"] == 1
     assert db.get_store(s_normal["id"])["status"] == "active"
 
+    # 지원 카드사 일괄 변경(set_cards) 검증
+    bulk_cards_gj = db.bulk_update_stores([s_normal["id"]], action="set_cards", value="GWANGJU_BANK")
+    assert bulk_cards_gj["succeeded"] == 1
+    st_after_gj = db.get_store(s_normal["id"])
+    assert st_after_gj["supportGwangju"] is True and st_after_gj["supportNh"] is False
+
+    bulk_cards_both = db.bulk_update_stores([s_normal["id"]], action="set_cards", value="BOTH")
+    assert bulk_cards_both["succeeded"] == 1
+    st_after_both = db.get_store(s_normal["id"])
+    assert st_after_both["supportGwangju"] is True and st_after_both["supportNh"] is True
+
     # 5. Dry-Run 미리보기에서 신규 25건 + 삭제 1건일 때 삭제 항목이 sampleChanges/destructiveSamples에 우선 포함
     many_rows = [
         RawImportRow(i + 2, f"여수 신규매장 {i:02d}", f"전남 여수시 진남로 {i + 1}", "여수시", "서점")
@@ -181,4 +192,9 @@ def test_filters_sorting_bulk_and_destructive_preview(tmp_path: Path):
     assert len(summary["destructiveSamples"]) == 1
     assert summary["destructiveSamples"][0]["cardLabel"]
     assert s_locked["id"]  # 보호 매장 존재 유지 확인
-    commit_import_plan(db, plan, filename="yeosu_bulk.xlsx", geocoder=geocoder)
+    commit_res = commit_import_plan(db, plan, filename="yeosu_bulk.xlsx", geocoder=geocoder)
+    assert commit_res["geocodeFailedInRun"] == 25
+    assert len(commit_res["failedItems"]) == 25
+    assert commit_res["failedItemsTruncated"] is False
+    assert commit_res["failedItems"][0]["storeId"]
+    assert commit_res["failedItems"][0]["reasonLabel"]

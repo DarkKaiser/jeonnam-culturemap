@@ -84,10 +84,12 @@
       <div class="row-wrap">
         <button type="button" id="toggleJobFailBtn" class="btn btn-sm hidden">실패 상세 보기</button>
         <button type="button" id="retryJobFailBtn" class="btn btn-sm btn-primary hidden">실패 건 재시도</button>
+        <button type="button" id="goFailuresTabBtn" class="btn btn-sm hidden">지오코딩 실패 탭으로 이동</button>
         <button type="button" id="closeJobResultBtn" class="btn btn-sm">닫기</button>
       </div>
     </div>
     <div id="jobFailListWrap" class="job-fail-list-wrap hidden">
+      <div id="jobFailTruncatedNote" class="muted hidden" style="margin-bottom:6px;"></div>
       <div class="table-wrap" style="max-height:220px;">
         <table>
           <thead>
@@ -211,12 +213,28 @@
             <input type="number" id="prevHeaderRow" min="0" value="0">
           </label>
           <label class="field">
-            <span>파싱 행 요약</span>
+            <span class="field-label-row">
+              <span>파싱 행 요약</span>
+              <span id="prevEmptyNameBadge" class="badge badge-warn hidden"></span>
+            </span>
             <input type="text" id="prevRowSummary" readonly>
           </label>
         </div>
 
-        <div class="grid-3" id="colMappingGrid" style="margin-bottom:16px;"></div>
+        <div class="grid-3" id="colMappingGrid" style="margin-bottom:12px;"></div>
+
+        <div class="raw-sample-box" style="margin-bottom:16px;">
+          <div class="row-wrap" style="justify-content:space-between;">
+            <span class="muted" id="prevRawSampleLabel">헤더 행과 컬럼 매핑을 실제 엑셀 값과 대조해 확인할 수 있습니다.</span>
+            <button type="button" id="toggleRawSampleBtn" class="btn btn-sm" aria-expanded="false">원본 시트 미리보기 (상위 10행)</button>
+          </div>
+          <div id="prevRawSampleWrap" class="table-wrap hidden" style="margin-top:8px; max-height:240px;">
+            <table>
+              <thead id="prevRawSampleHead"></thead>
+              <tbody id="prevRawSampleBody"></tbody>
+            </table>
+          </div>
+        </div>
 
         <div class="kpi-strip kpi-strip-inline" style="padding:0; margin-bottom:14px;" id="previewKpis"></div>
 
@@ -377,6 +395,12 @@
             <button type="button" id="stBulkUnlockBtn" class="btn btn-sm">수동보호 끄기</button>
             <select id="stBulkCategorySelect" style="width:auto;"></select>
             <button type="button" id="stBulkCategoryBtn" class="btn btn-sm">업종 일괄 변경</button>
+            <select id="stBulkCardSelect" style="width:auto;">
+              <option value="BOTH">공통 (광주·농협)</option>
+              <option value="GWANGJU_BANK">광주은행 전용</option>
+              <option value="NH_CARD">농협카드 전용</option>
+            </select>
+            <button type="button" id="stBulkCardBtn" class="btn btn-sm">카드사 일괄 변경</button>
             <button type="button" id="stBulkClearBtn" class="btn btn-sm">선택 해제</button>
           </div>
         </div>
@@ -490,11 +514,17 @@
           </label>
           <div class="grid-2">
             <label class="field">
-              <span>정부24 공식 안내 URL</span>
+              <span class="field-label-row">
+                <span>정부24 공식 안내 URL</span>
+                <button type="button" id="polGov24TestBtn" class="btn btn-sm">링크 확인</button>
+              </span>
               <input type="url" id="polGov24" required>
             </label>
             <label class="field">
-              <span>광주은행 홈페이지 URL (시 지역)</span>
+              <span class="field-label-row">
+                <span>광주은행 홈페이지 URL (시 지역)</span>
+                <button type="button" id="polGjUrlTestBtn" class="btn btn-sm">링크 확인</button>
+              </span>
               <input type="url" id="polGjUrl" required>
             </label>
             <label class="field">
@@ -502,13 +532,24 @@
               <input type="text" id="polGjPhone">
             </label>
             <label class="field">
-              <span>NH농협카드 홈페이지 URL (군 지역)</span>
+              <span class="field-label-row">
+                <span>NH농협카드 홈페이지 URL (군 지역)</span>
+                <button type="button" id="polNhUrlTestBtn" class="btn btn-sm">링크 확인</button>
+              </span>
               <input type="url" id="polNhUrl" required>
             </label>
             <label class="field">
               <span>NH농협카드 고객센터 전화번호</span>
               <input type="text" id="polNhPhone">
             </label>
+          </div>
+          <div id="policyPreviewBox" class="policy-preview-box">
+            <div class="row-wrap" style="justify-content:space-between; margin-bottom:8px;">
+              <strong>앱 반영 미리보기</strong>
+              <span id="polPreviewDday" class="badge badge-info">마감일 계산 중...</span>
+            </div>
+            <div class="muted" id="polPreviewSummary" style="margin-bottom:8px;"></div>
+            <div id="polPreviewBanner" class="policy-preview-banner"></div>
           </div>
           <div class="row-wrap">
             <button type="submit" class="btn btn-primary">정책·공지 저장</button>
@@ -528,7 +569,11 @@
     <section id="tab-logs" class="tab-panel hidden">
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">서버 로그</h2>
+          <div class="row-wrap">
+            <h2 class="card-title">서버 로그</h2>
+            <span id="logCountBadge" class="badge badge-neutral">0줄</span>
+            <span id="logPausedBadge" class="badge badge-warn hidden">텍스트 선택 중 · 자동 갱신 일시 정지</span>
+          </div>
           <div class="row-wrap">
             <select id="logFileSelect" style="width:auto;"></select>
             <select id="logLevelSelect" style="width:auto;">
@@ -548,6 +593,7 @@
               <input type="checkbox" id="logAutoFollow">
               <span>실시간 추적(3초)</span>
             </label>
+            <button id="logCopyBtn" class="btn btn-sm">표시 로그 복사</button>
             <button id="logRefreshBtn" class="btn btn-sm">새로고침</button>
             <button id="logDownloadBtn" class="btn btn-sm">다운로드</button>
           </div>
@@ -566,9 +612,9 @@
           <span id="drDirtyBadge" class="badge badge-warn hidden">미저장 변경</span>
         </div>
         <div class="row-wrap drawer-nav">
-          <button type="button" id="drPrevBtn" class="btn btn-sm" title="이전 매장">◀ 이전</button>
+          <button type="button" id="drPrevBtn" class="btn btn-sm" title="이전 매장 (Alt+←)">◀ 이전</button>
           <span id="drNavPos" class="muted"></span>
-          <button type="button" id="drNextBtn" class="btn btn-sm" title="다음 매장">다음 ▶</button>
+          <button type="button" id="drNextBtn" class="btn btn-sm" title="다음 매장 (Alt+→)">다음 ▶</button>
           <button type="button" id="drCloseBtn" class="btn btn-sm" title="닫기 (Esc)">닫기</button>
         </div>
       </div>
@@ -608,7 +654,7 @@
 
       <hr style="border:none; border-top:1px solid var(--border); width:100%;">
 
-      <div class="stack-sm">
+      <form id="drCoordForm" class="stack-sm">
         <strong>위치 / 좌표 보정</strong>
         <div id="drAddressChangedAlert" class="alert alert-warn hidden">
           <div class="row-wrap" style="justify-content:space-between;">
@@ -623,12 +669,13 @@
         </div>
         <label class="field"><span>좌표 보정 메모</span><input type="text" id="drCoordMemo" placeholder="예: 카카오맵 확인 보정"></label>
         <div class="row-wrap">
-          <button type="button" id="drSaveCoordBtn" class="btn btn-accent btn-sm">수동 좌표 저장</button>
+          <button type="submit" id="drSaveCoordBtn" class="btn btn-accent btn-sm">수동 좌표 저장</button>
           <button type="button" id="drClearCoordBtn" class="btn btn-sm">수동 좌표 해제</button>
           <button type="button" id="drRegeocodeBtn" class="btn btn-sm">단건 재지오코딩</button>
           <a id="drKakaoMapLink" href="#" target="_blank" rel="noopener" class="btn btn-sm" style="text-decoration:none;">카카오맵 확인</a>
+          <a id="drKakaoAddrLink" href="#" target="_blank" rel="noopener" class="btn btn-sm hidden" style="text-decoration:none;">카카오맵 주소 검색</a>
         </div>
-      </div>
+      </form>
     </aside>
   </div>
 
@@ -652,8 +699,8 @@
           <label class="field"><span>사업자등록번호</span><input type="text" id="addBizNo"></label>
         </div>
         <div class="grid-2">
-          <label class="field"><span>수동 위도 (선택)</span><input type="number" step="0.0000001" id="addLat"></label>
-          <label class="field"><span>수동 경도 (선택)</span><input type="number" step="0.0000001" id="addLng"></label>
+          <label class="field"><span>수동 위도 (선택)</span><input type="number" step="0.0000001" id="addLat" placeholder="34.9506 (위도, 경도 붙여넣기 지원)"></label>
+          <label class="field"><span>수동 경도 (선택)</span><input type="number" step="0.0000001" id="addLng" placeholder="127.4872"></label>
         </div>
         <div class="row-wrap">
           <label class="checkbox-row"><input type="checkbox" id="addGj" checked><span>광주은행</span></label>
@@ -664,6 +711,23 @@
           <button type="submit" class="btn btn-primary">등록</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 공용 요약 확인 모달 (배포 / 파괴적 업로드 등) -->
+  <div id="confirmOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal confirm-modal">
+      <div class="card-header" style="margin-bottom:10px;">
+        <h3 class="card-title" id="confirmTitle">작업 확인</h3>
+        <button type="button" id="confirmCloseBtn" class="btn btn-sm">닫기</button>
+      </div>
+      <div id="confirmAlertBox" class="alert alert-warn hidden" style="margin-bottom:12px;"></div>
+      <p id="confirmMessage" style="margin:0 0 12px; white-space:pre-line;"></p>
+      <div id="confirmSummaryGrid" class="confirm-summary-grid hidden"></div>
+      <div class="row-wrap" style="justify-content:flex-end; margin-top:16px;">
+        <button type="button" id="confirmCancelBtn" class="btn">취소</button>
+        <button type="button" id="confirmOkBtn" class="btn btn-primary">확인</button>
+      </div>
     </div>
   </div>
 

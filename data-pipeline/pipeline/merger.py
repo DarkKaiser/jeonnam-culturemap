@@ -17,7 +17,7 @@ from pipeline.categories import (
     VALID_CARD_SCOPES,
 )
 from pipeline.excel_importer import ParsedSheetInfo
-from pipeline.geocoder import GeocodeResult, StoreGeocoder
+from pipeline.geocoder import FAIL_REASON_LABELS, GeocodeResult, StoreGeocoder
 from pipeline.normalizer import (
     NormalizedStore,
     RawImportRow,
@@ -481,6 +481,8 @@ def commit_import_plan(
     geo_api_calls = 0
     geo_cache_hits = 0
     geo_failed_in_run = 0
+    failed_items: list[dict[str, str]] = []
+    max_failed_items = 50
 
     if to_geocode:
         def _on_geo_progress(done: int, total: int) -> None:
@@ -495,6 +497,21 @@ def commit_import_plan(
         geo_api_calls = geo_stats.api_calls
         geo_cache_hits = geo_stats.cache_hits
         geo_failed_in_run = geo_stats.failed
+        for s in to_geocode:
+            res = geo_results.get(s.id)
+            if res is not None and not res.ok:
+                if len(failed_items) < max_failed_items:
+                    rc = res.fail_reason_code or "no_result"
+                    failed_items.append(
+                        {
+                            "storeId": s.id,
+                            "name": s.name,
+                            "sigungu": s.sigungu,
+                            "reasonCode": rc,
+                            "reasonLabel": FAIL_REASON_LABELS.get(rc, rc),
+                            "detail": res.fail_reason_detail or "",
+                        }
+                    )
 
     if progress_callback is not None:
         progress_callback("DB 반영 중...", len(to_geocode), max(1, len(to_geocode)))
@@ -708,6 +725,8 @@ def commit_import_plan(
         "geocodeApiCalls": geo_api_calls,
         "geocodeCacheHits": geo_cache_hits,
         "geocodeFailedInRun": geo_failed_in_run,
+        "failedItems": failed_items,
+        "failedItemsTruncated": geo_failed_in_run > len(failed_items),
     }
 
 
