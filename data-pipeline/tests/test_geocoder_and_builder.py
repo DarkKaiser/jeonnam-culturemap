@@ -316,3 +316,90 @@ def test_geocoder_checkpoint_batch_flush(tmp_path: Path):
     assert stats.geocoded == 5
     # checkpoint_every=2 이므로 2, 2, 1 단위로 총 3회만 배치 저장되어야 함 (매 건 5회 아님)
     assert batch_sizes == [2, 2, 1]
+
+
+def test_kakao_401_403_treated_as_transient_and_out_of_bounds_classified(tmp_path: Path):
+    import threading
+    from pipeline.geocoder import FAIL_REASON_OUT_OF_BOUNDS, FAIL_REASON_TRANSIENT_ERROR
+
+    class _StatusResp:
+        def __init__(self, status_code: int, payload: Optional[dict] = None) -> None:
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self) -> dict:
+            return self._payload
+
+    class _AuthErrorSession:
+        def get(self, url: str, *, params: dict, headers: dict, timeout: float):
+            return _StatusResp(401)
+
+    cache = GeocodeCache(tmp_path / "auth_err_cache.db")
+    auth_client = KakaoGeocoderClient("bad-key", delay_seconds=0.0, session=_AuthErrorSession())  # type: ignore[arg-type]
+    geocoder = StoreGeocoder(client=auth_client, cache=cache)
+    store = NormalizedStore(
+        id="s_auth",
+        name="순천 중앙서점",
+        category="BOOK_STATIONERY",
+        raw_category="서점",
+        sigungu="순천시",
+        address="전라남도 순천시 중앙로 10",
+        support_gwangju=True,
+    )
+    res, _ = geocoder.geocode_one(store)
+    assert res.ok is False
+    assert res.fail_reason_code == FAIL_REASON_TRANSIENT_ERROR
+    # 401/403 오류는 14일 실패 캐시에 오염되어서는 안 됨
+    cache_key = geocoder.build_cache_key(store.sigungu, store.address, store.name)
+    assert cache.get(cache_key) is None
+
+    # 전남 좌표 범위 이탈 시 FAIL_REASON_OUT_OF_BOUNDS로 정확히 분류되어야 함
+    class _OutOfBoundsClient(BaseGeocoderClient):
+        def search_address(self, query: str):
+            return (37.5665, 126.9780), False  # 서울 좌표
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            return None, False
+
+    oob_geocoder = StoreGeocoder(client=_OutOfBoundsClient())
+    oob_res, _ = oob_geocoder.geocode_one(store)
+    assert oob_res.ok is False
+    assert oob_res.fail_reason_code == FAIL_REASON_OUT_OF_BOUNDS
+
+    # stop_event 설정 시 배치 지오코딩 조기 중단 및 처리 완료분 캐시 플러시 검증
+    stop_ev = threading.Event()
+    stop_cache = GeocodeCache(tmp_path / "stop_cache.db")
+
+    class _StopAfterTwoClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.count = 0
+
+        def search_address(self, query: str):
+            self.count += 1
+            if self.count >= 2:
+                stop_ev.set()
+            return (34.9506, 127.4872), False
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            return None, False
+
+    stop_client = _StopAfterTwoClient()
+    stop_geocoder = StoreGeocoder(client=stop_client, cache=stop_cache, checkpoint_every=100)
+    stores = [
+        NormalizedStore(
+            id=f"st{i}",
+            name=f"매장{i}",
+            category="BOOK_STATIONERY",
+            raw_category="서점",
+            sigungu="순천시",
+            address=f"전라남도 순천시 중앙로 {i}",
+            support_gwangju=True,
+        )
+        for i in range(1, 6)
+    ]
+    results, stats = stop_geocoder.geocode_stores(stores, stop_event=stop_ev)
+    assert len(results) == 2
+    assert stats.geocoded == 2
+    # 체크포인트(100) 미달이어도 finally에서 캐시가 플러시되어야 함
+    k1 = stop_geocoder.build_cache_key("순천시", "전라남도 순천시 중앙로 1", "매장1")
+    assert stop_cache.get(k1) is not None

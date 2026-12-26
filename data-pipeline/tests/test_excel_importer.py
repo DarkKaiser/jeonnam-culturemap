@@ -56,3 +56,39 @@ def test_parse_cp949_csv_and_mapping_override():
 def test_unsupported_extension_raises():
     with pytest.raises(ValueError):
         parse_spreadsheet_bytes("stores.pdf", b"dummy")
+
+
+def test_corrupted_excel_and_invalid_mapping_raise_value_error():
+    with pytest.raises(ValueError, match="손상되었거나"):
+        parse_spreadsheet_bytes("broken.xlsx", b"not-a-valid-zip-content")
+    with pytest.raises(ValueError, match="손상되었거나"):
+        parse_spreadsheet_bytes("broken.xls", b"<html>not-an-xls</html>")
+
+    raw_xlsx = _make_xlsx_bytes()
+    with pytest.raises(ValueError, match="columnMapping"):
+        parse_spreadsheet_bytes("ok.xlsx", raw_xlsx, column_mapping_override=["bad"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="컬럼 매핑 인덱스"):
+        parse_spreadsheet_bytes("ok.xlsx", raw_xlsx, column_mapping_override={"name": True})
+
+
+def test_excel_consecutive_empty_rows_stop_and_row_limit(monkeypatch):
+    import pipeline.excel_importer as ei
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["시군", "상호명", "소재지"])
+    ws.append(["순천시", "첫번째 서점", "전남 순천시 중앙로 1"])
+    for _ in range(10):
+        ws.append([None, None, None])
+    ws.append(["순천시", "뒤쪽 고아 행", "전남 순천시 중앙로 99"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+
+    monkeypatch.setattr(ei, "MAX_CONSECUTIVE_EMPTY_ROWS", 5)
+    parsed = parse_spreadsheet_bytes("trailing_empty.xlsx", buf.getvalue())
+    assert [r.name for r in parsed.rows] == ["첫번째 서점"]
+
+    monkeypatch.setattr(ei, "MAX_IMPORT_ROWS", 1)
+    with pytest.raises(ValueError, match="허용 상한"):
+        parse_spreadsheet_bytes("too_many.xlsx", _make_xlsx_bytes())

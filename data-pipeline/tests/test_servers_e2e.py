@@ -107,9 +107,31 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert len(commit_last["failedItems"]) == 1
         assert commit_last["failedItems"][0]["name"] == "순천 중앙서점"
 
-        # 미배포 변경 카운트 확인
+        # 미배포 변경 카운트 및 /api/status의 csrfToken·jobId 동기화 응답 확인
         st_res = sess.get(f"{admin_url}/api/status", timeout=5).json()
         assert st_res["stats"]["pendingChangesCount"] >= 1
+        assert st_res["csrfToken"] == csrf
+        assert st_res["username"] == "admin"
+        assert st_res["job"]["jobId"] >= 1
+        first_job_id = st_res["job"]["jobId"]
+
+        # 손상된 엑셀 및 잘못된 columnMapping 업로드 시 500이 아닌 400 반환 검증
+        bad_xlsx = sess.post(
+            f"{admin_url}/api/uploads/preview",
+            headers={"X-CSRF-Token": csrf},
+            files={"file": ("corrupt.xlsx", b"not-a-zip", "application/octet-stream")},
+            data={"cardScope": "GWANGJU_BANK", "mergeMode": "upsert"},
+            timeout=5,
+        )
+        assert bad_xlsx.status_code == 400
+        bad_map = sess.post(
+            f"{admin_url}/api/uploads/preview",
+            headers={"X-CSRF-Token": csrf},
+            files={"file": ("ok.csv", csv_bytes, "text/csv")},
+            data={"cardScope": "GWANGJU_BANK", "mergeMode": "upsert", "columnMapping": "[1, 2]"},
+            timeout=5,
+        )
+        assert bad_map.status_code == 400
 
         # 5. 정책·공지 수정 후 앱 번들 배포
         pol_res = sess.put(
@@ -195,6 +217,7 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         )
         assert retry_res.status_code == 200
         last_result = retry_res.json()["job"]["lastResult"]
+        assert retry_res.json()["job"]["jobId"] > first_job_id
         assert last_result["failed"] == 1
         assert len(last_result["failedItems"]) == 1
         assert last_result["failedItems"][0]["storeId"] == store_id

@@ -25,7 +25,8 @@ import { initLogsTab } from "./tab-logs.js";
 
 function activateTab(tab, { skipUrlSync = false, skipDirtyCheck = false } = {}) {
   if (!VALID_TABS.has(tab)) return;
-  if (!skipDirtyCheck && state.activeTab === "policy" && tab !== "policy" && hooks.isPolicyDirty()) {
+  if (!skipDirtyCheck && state.activeTab === "policy" && hooks.isPolicyDirty()) {
+    if (tab === "policy") return;
     if (!confirm("정책·공지 설정에 저장하지 않은 변경 사항이 있습니다. 이동하시겠습니까?")) {
       return;
     }
@@ -155,17 +156,24 @@ function scheduleStatusPoll() {
   }, delay);
 }
 
+function trackStartedJob(job) {
+  const jid = Number(job?.jobId || 0);
+  if (jid > 0) {
+    state.trackedJobId = jid;
+  }
+  if (job?.jobType) {
+    state.lastJobType = job.jobType;
+  }
+}
+
 async function refreshStatus() {
   if (state.statusInFlight) return true;
   state.statusInFlight = true;
   try {
     const data = await api("/api/status", { redirectOn401: false });
     const wasDisconnected = state.connFailureCount >= 2 || state.sessionExpired;
-    if (wasDisconnected) {
-      const me = await api("/api/me", { redirectOn401: false });
-      state.csrfToken = me.csrfToken;
-      state.username = me.username;
-    }
+    if (data.csrfToken) state.csrfToken = data.csrfToken;
+    if (data.username) state.username = data.username;
     state.connFailureCount = 0;
     state.sessionExpired = false;
     if (wasDisconnected) {
@@ -197,10 +205,12 @@ async function refreshStatus() {
 
     const banner = $("jobBanner");
     const wasRunning = state.jobRunning;
+    const jobId = Number(job.jobId || 0);
     state.jobRunning = Boolean(job.running);
     syncJobLockUI();
 
     if (job.running) {
+      if (jobId > 0) state.trackedJobId = jobId;
       state.lastJobType = job.jobType || state.lastJobType;
       banner.classList.remove("hidden");
       $("jobPhaseText").textContent = job.phase || "작업 중...";
@@ -208,7 +218,16 @@ async function refreshStatus() {
       $("jobProgressFill").style.width = `${job.percent}%`;
     } else {
       banner.classList.add("hidden");
-      if (wasRunning) {
+      if (!state.initialized && jobId > 0 && jobId !== state.trackedJobId) {
+        state.lastReportedJobId = Math.max(state.lastReportedJobId, jobId);
+      }
+      const completedTrackedJob =
+        jobId > 0 &&
+        (wasRunning || jobId === state.trackedJobId) &&
+        jobId !== state.lastReportedJobId;
+      const completedFallback = wasRunning && jobId === 0;
+      if (completedTrackedJob || completedFallback) {
+        if (jobId > 0) state.lastReportedJobId = jobId;
         if (job.lastError) {
           const msg = `작업 오류: ${job.lastError}`;
           showToast(msg, "error");
@@ -372,6 +391,7 @@ function initTopbarAndKpi() {
   hooks.activateTab = activateTab;
   hooks.refreshStatus = refreshStatus;
   hooks.scheduleStatusPoll = scheduleStatusPoll;
+  hooks.trackStartedJob = trackStartedJob;
   hooks.executePublishBundle = executePublishBundle;
 
   $("themeToggleBtn").addEventListener("click", () => {

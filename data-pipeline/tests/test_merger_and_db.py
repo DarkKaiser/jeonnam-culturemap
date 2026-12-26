@@ -525,3 +525,101 @@ def test_audit_round2_coordinate_preservation_address_reset_and_lost_update(tmp_
     db_reopened.increment_pending_changes(1)
     assert db_reopened._stats_cache is None
     assert db_reopened.get_summary_stats()["pendingChangesCount"] == s_before["pendingChangesCount"] + 1
+
+
+def test_audit_round3_skip_coord_preservation_and_stop_event(tmp_path: Path):
+    import threading
+    import pytest
+
+    from pipeline.geocoder import BaseGeocoderClient, GeocodeResult
+
+    db = CultureStoreDB(tmp_path / "culturemap_r3.db")
+
+    # 1. skip 액션 재지오코딩 도중 다른 관리자가 좌표를 채운 경우 실패 결과로 좌표를 삭제하지 않아야 함
+    s_skip = db.create_manual_store(
+        name="순천 스킵보존 서점",
+        category="BOOK_STATIONERY",
+        raw_category="서점",
+        sigungu="순천시",
+        address="전남 순천시 중앙로 30",
+        support_gwangju=True,
+        support_nh=False,
+        is_manual_locked=False,
+    )
+
+    class _RaceFixDuringSkipClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.fixed = False
+
+        def search_address(self, query: str):
+            if not self.fixed:
+                self.fixed = True
+                # 배치 지오코딩 도중 단건 지오코딩으로 좌표 확보
+                db.apply_geocode_result(
+                    s_skip["id"],
+                    GeocodeResult(34.9506, 127.4872, "stage1_official", "전라남도 순천시 중앙로 30"),
+                )
+            return None, False
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            return None, False
+
+    plan_skip = build_import_plan(
+        db,
+        [RawImportRow(2, "순천 스킵보존 서점", "전남 순천시 중앙로 30", "순천시", "서점")],
+        ImportOptions(card_scope=CARD_GWANGJU_BANK, merge_mode=MERGE_MODE_UPSERT),
+    )
+    commit_import_plan(
+        db,
+        plan_skip,
+        filename="skip_race.xlsx",
+        geocoder=StoreGeocoder(_RaceFixDuringSkipClient()),
+    )
+    after_skip = db.get_store(s_skip["id"])
+    assert after_skip is not None
+    assert after_skip["latitude"] == 34.9506
+    assert after_skip["longitude"] == 127.4872
+
+    # 2. update 시 일시 API 오류(transient_error)가 발생하면 기존 정상 좌표를 보존해야 함
+    class _TransientErrClient(BaseGeocoderClient):
+        def search_address(self, query: str):
+            return None, True
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            return None, True
+
+    plan_upd = build_import_plan(
+        db,
+        [RawImportRow(2, "순천 스킵보존 서점", "전남 순천시 중앙로 30 2층", "순천시", "서점", "061-744-9999")],
+        ImportOptions(card_scope=CARD_GWANGJU_BANK, merge_mode=MERGE_MODE_UPSERT),
+    )
+    commit_import_plan(
+        db,
+        plan_upd,
+        filename="transient_upd.xlsx",
+        geocoder=StoreGeocoder(_TransientErrClient()),
+    )
+    after_upd = db.get_store(s_skip["id"])
+    assert after_upd is not None
+    assert after_upd["latitude"] == 34.9506
+    assert after_upd["longitude"] == 127.4872
+
+    # 3. stop_event 설정 시 commit_import_plan이 안전 중단되고 import_runs에 failed 기록
+    stop_ev = threading.Event()
+    stop_ev.set()
+    plan_stop = build_import_plan(
+        db,
+        [RawImportRow(2, "여수 중단테스트 서점", "전남 여수시 중앙로 99", "여수시", "서점")],
+        ImportOptions(card_scope=CARD_GWANGJU_BANK, merge_mode=MERGE_MODE_UPSERT),
+    )
+    with pytest.raises(RuntimeError, match="중단"):
+        commit_import_plan(
+            db,
+            plan_stop,
+            filename="stopped.xlsx",
+            geocoder=StoreGeocoder(NoOpGeocoderClient()),
+            stop_event=stop_ev,
+        )
+    latest = db.list_runs(page=1, page_size=5)["items"][0]
+    assert latest["filename"] == "stopped.xlsx"
+    assert latest["status"] == "failed"

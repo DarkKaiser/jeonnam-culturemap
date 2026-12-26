@@ -401,6 +401,12 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                 )
                 if resp.status_code == 200:
                     return resp.json(), False
+                if resp.status_code in (401, 403):
+                    logger.error(
+                        "카카오 로컬 API 인증/권한 오류 (status=%d) — KAKAO_REST_API_KEY 및 API 활성화 상태를 확인하세요.",
+                        resp.status_code,
+                    )
+                    return None, True
                 if resp.status_code >= 500 or resp.status_code == 429:
                     if attempt == 0:
                         time.sleep(0.5)
@@ -674,6 +680,7 @@ class StoreGeocoder:
         attempted: list[str] = []
         api_calls = 0
         had_transient = False
+        had_out_of_bounds = False
 
         # 1단계: 정규화 주소 / 오타 보정 / 괄호·층수 제거 / 핵심 도로명·지번
         raw_addr = clean_text(store.address)
@@ -723,6 +730,7 @@ class StoreGeocoder:
                     if write_cache and self.cache is not None:
                         self.cache.put_batch([(cache_key, res)])
                     return res, api_calls
+                had_out_of_bounds = True
 
         # 2단계: 키워드 폴백 (시·군 + 상호명)
         clean_name = clean_text(_CORP_PREFIX_RE.sub("", _PAREN_RE.sub(" ", store.name)))
@@ -760,6 +768,7 @@ class StoreGeocoder:
                     if write_cache and self.cache is not None:
                         self.cache.put_batch([(cache_key, res)])
                     return res, api_calls
+                had_out_of_bounds = True
 
         if had_transient:
             return (
@@ -773,6 +782,19 @@ class StoreGeocoder:
                 ),
                 api_calls,
             )
+
+        if had_out_of_bounds:
+            oob_res = GeocodeResult(
+                latitude=None,
+                longitude=None,
+                stage="out_of_bounds",
+                fail_reason_code=FAIL_REASON_OUT_OF_BOUNDS,
+                fail_reason_detail="검색된 좌표가 전남 영역 범위를 벗어났습니다.",
+                attempted_queries=tuple(attempted),
+            )
+            if write_cache and self.cache is not None:
+                self.cache.put_batch([(cache_key, oob_res)])
+            return oob_res, api_calls
 
         fail_res = GeocodeResult(
             latitude=None,
@@ -825,6 +847,7 @@ class StoreGeocoder:
         manual_coords: Optional[dict[str, tuple[float, float]]] = None,
         bypass_cache: bool = False,
         progress_callback: Optional[Callable[[int, int], None]] = None,
+        stop_event: Optional[threading.Event] = None,
     ) -> tuple[dict[str, GeocodeResult], GeocodeStats]:
         store_list = list(stores)
         stats = GeocodeStats(total=len(store_list))
@@ -855,6 +878,13 @@ class StoreGeocoder:
 
         try:
             for idx, store in enumerate(store_list, start=1):
+                if stop_event is not None and stop_event.is_set():
+                    logger.info(
+                        "종료 신호 수신으로 배치 지오코딩을 안전 중단합니다 (%d/%d 처리 완료).",
+                        idx - 1,
+                        stats.total,
+                    )
+                    break
                 if store.id in manual_map:
                     lat, lng = manual_map[store.id]
                     store.latitude = lat

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -17,7 +18,13 @@ from pipeline.categories import (
     VALID_CARD_SCOPES,
 )
 from pipeline.excel_importer import ParsedSheetInfo
-from pipeline.geocoder import FAIL_REASON_LABELS, GeocodeResult, StoreGeocoder
+from pipeline.geocoder import (
+    FAIL_REASON_LABELS,
+    FAIL_REASON_NOOP_GEOCODER,
+    FAIL_REASON_TRANSIENT_ERROR,
+    GeocodeResult,
+    StoreGeocoder,
+)
 from pipeline.normalizer import (
     NormalizedStore,
     RawImportRow,
@@ -79,6 +86,9 @@ class PlannedStoreAction:
     store: NormalizedStore
     needs_geocode: bool = False
     detail: str = ""
+    expected_updated_at: Optional[str] = None
+    expected_had_coord: bool = False
+    address_changed: bool = False
 
 
 @dataclass
@@ -282,6 +292,7 @@ def build_import_plan(
                         store=incoming,
                         needs_geocode=False,
                         detail="삭제·수동보호 유지(자동 부활 차단)",
+                        expected_updated_at=ex["last_updated_at"],
                     )
                 )
                 continue
@@ -309,6 +320,7 @@ def build_import_plan(
                         store=merged,
                         needs_geocode=False,
                         detail=f"수동보호 유지 · 카드사 확장({_card_summary_text(new_gj, new_nh)})",
+                        expected_updated_at=ex["last_updated_at"],
                     )
                 )
             else:
@@ -319,6 +331,7 @@ def build_import_plan(
                         store=incoming,
                         needs_geocode=False,
                         detail="수동편집 보호(변경 생략)",
+                        expected_updated_at=ex["last_updated_at"],
                     )
                 )
             continue
@@ -363,6 +376,9 @@ def build_import_plan(
                     store=merged_store,
                     needs_geocode=needs_geo,
                     detail="삭제 매장 재등록 복구",
+                    expected_updated_at=ex["last_updated_at"],
+                    expected_had_coord=has_coord,
+                    address_changed=addr_changed,
                 )
             )
             continue
@@ -389,6 +405,9 @@ def build_import_plan(
                     store=merged_store,
                     needs_geocode=needs_geo,
                     detail=" · ".join(detail_parts),
+                    expected_updated_at=ex["last_updated_at"],
+                    expected_had_coord=has_coord,
+                    address_changed=addr_changed,
                 )
             )
         elif meta_changed:
@@ -399,6 +418,9 @@ def build_import_plan(
                     store=merged_store,
                     needs_geocode=needs_geo,
                     detail="매장정보 갱신",
+                    expected_updated_at=ex["last_updated_at"],
+                    expected_had_coord=has_coord,
+                    address_changed=addr_changed,
                 )
             )
         else:
@@ -409,6 +431,9 @@ def build_import_plan(
                     store=merged_store,
                     needs_geocode=needs_geo,
                     detail="기존과 동일",
+                    expected_updated_at=ex["last_updated_at"],
+                    expected_had_coord=has_coord,
+                    address_changed=addr_changed,
                 )
             )
 
@@ -454,6 +479,7 @@ def build_import_plan(
                         store=next_store,
                         needs_geocode=False,
                         detail=f"범위 동기화 누락 삭제({options.card_scope})",
+                        expected_updated_at=ex["last_updated_at"],
                     )
                 )
             else:
@@ -464,6 +490,7 @@ def build_import_plan(
                         store=next_store,
                         needs_geocode=False,
                         detail=f"카드사 해제: {_card_summary_text(ex_gj, ex_nh)} → {_card_summary_text(new_gj, new_nh)}",
+                        expected_updated_at=ex["last_updated_at"],
                     )
                 )
 
@@ -480,6 +507,19 @@ def build_import_plan(
     )
 
 
+def _was_modified_during_job(
+    live,
+    act: PlannedStoreAction,
+    started_at: str,
+) -> bool:
+    if live is None:
+        return False
+    live_ts = live["last_updated_at"] or ""
+    if act.expected_updated_at is not None and live_ts != act.expected_updated_at:
+        return True
+    return live_ts > started_at
+
+
 def commit_import_plan(
     db: CultureStoreDB,
     plan: ImportPlan,
@@ -487,6 +527,7 @@ def commit_import_plan(
     filename: str,
     geocoder: StoreGeocoder,
     progress_callback: Optional[Callable[[str, int, int], None]] = None,
+    stop_event: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
     """ImportPlan을 실제 DB에 반영하고 신규/변경 매장을 지오코딩한 뒤 회차 이력을 기록한다."""
     started_at = _now_kst_iso()
@@ -529,7 +570,10 @@ def commit_import_plan(
                 to_geocode,
                 manual_coords=manual_coords,
                 progress_callback=_on_geo_progress,
+                stop_event=stop_event,
             )
+            if stop_event is not None and stop_event.is_set():
+                raise RuntimeError("서버 종료로 업로드 지오코딩 작업이 중단되었습니다.")
             geo_api_calls = geo_stats.api_calls
             geo_cache_hits = geo_stats.cache_hits
             geo_failed_in_run = geo_stats.failed
@@ -589,14 +633,21 @@ def commit_import_plan(
 
                 if act.action == "skip":
                     skipped_cnt += 1
+                    modified_during_job = _was_modified_during_job(live, act, started_at)
                     if (
                         geo_res is not None
                         and live is not None
                         and live["status"] == "active"
                         and not has_live_manual
+                        and not modified_during_job
                     ):
                         had_coord = live["latitude"] is not None and live["longitude"] is not None
-                        _apply_geo_in_tx(conn, run_id, s, geo_res, now)
+                        # skip 재지오코딩 도중 이미 좌표가 확보된 매장은 실패 결과로 덮어쓰지 않는다.
+                        if had_coord and not geo_res.ok:
+                            continue
+                        _apply_geo_in_tx(
+                            conn, run_id, s, geo_res, now, existing_has_coord=had_coord
+                        )
                         if geo_res.ok and not had_coord:
                             geo_recovered_on_skip += 1
                     continue
@@ -665,7 +716,18 @@ def commit_import_plan(
                             ),
                         )
                         if geo_res is not None and not has_live_manual:
-                            _apply_geo_in_tx(conn, run_id, s, geo_res, now)
+                            had_live_coord = (
+                                live["latitude"] is not None and live["longitude"] is not None
+                            )
+                            if not (had_live_coord and not geo_res.ok):
+                                _apply_geo_in_tx(
+                                    conn,
+                                    run_id,
+                                    s,
+                                    geo_res,
+                                    now,
+                                    existing_has_coord=had_live_coord,
+                                )
                         change_rows.append(
                             (
                                 run_id,
@@ -723,9 +785,7 @@ def commit_import_plan(
 
                 elif act.action in ("update", "merge_card", "restore", "card_strip"):
                     # 지오코딩 도중 수동편집 보호가 새로 켜졌거나 수동 수정·삭제된 매장은 Lost Update 차단
-                    modified_during_job = bool(
-                        live is not None and (live["last_updated_at"] or "") > started_at
-                    )
+                    modified_during_job = _was_modified_during_job(live, act, started_at)
                     if live is not None and (live["is_manual_locked"] or modified_during_job):
                         if act.action in ("update", "restore", "card_strip") or live["status"] == "deleted":
                             skipped_cnt += 1
@@ -791,14 +851,33 @@ def commit_import_plan(
                         ),
                     )
                     if geo_res is not None and not has_live_manual:
-                        _apply_geo_in_tx(conn, run_id, s, geo_res, now)
+                        had_live_coord = bool(
+                            live is not None
+                            and live["latitude"] is not None
+                            and live["longitude"] is not None
+                        )
+                        # 주소가 바뀌지 않았거나 도중 새 좌표가 확보된 경우 실패 결과로 좌표를 삭제하지 않는다.
+                        newly_geocoded_during_job = had_live_coord and not act.expected_had_coord
+                        if not geo_res.ok and had_live_coord and (
+                            not act.address_changed or newly_geocoded_during_job
+                        ):
+                            pass
+                        else:
+                            _apply_geo_in_tx(
+                                conn,
+                                run_id,
+                                s,
+                                geo_res,
+                                now,
+                                existing_has_coord=had_live_coord,
+                            )
 
                 elif act.action == "remove":
                     if (
                         live is None
                         or live["status"] != "active"
                         or live["is_manual_locked"]
-                        or (live["last_updated_at"] or "") > started_at
+                        or _was_modified_during_job(live, act, started_at)
                     ):
                         skipped_cnt += 1
                         continue
@@ -923,7 +1002,15 @@ def _apply_geo_in_tx(
     store: NormalizedStore,
     geo_res: GeocodeResult,
     now: str,
+    *,
+    existing_has_coord: bool = False,
 ) -> None:
+    if (
+        not geo_res.ok
+        and existing_has_coord
+        and geo_res.fail_reason_code in (FAIL_REASON_TRANSIENT_ERROR, FAIL_REASON_NOOP_GEOCODER)
+    ):
+        return
     if geo_res.ok:
         geo_status = "manual" if geo_res.stage == "manual" else "geocoded"
         conn.execute(

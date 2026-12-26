@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -12,6 +13,9 @@ from typing import Optional
 from pipeline.normalizer import RawImportRow, clean_text
 
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({".xlsx", ".xls", ".csv"})
+MAX_IMPORT_ROWS = 100_000
+MAX_IMPORT_COLS = 100
+MAX_CONSECUTIVE_EMPTY_ROWS = 500
 
 # 표준 필드명 -> 시·군청/카드사 엑셀에서 흔히 쓰이는 컬럼 헤더 별칭
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
@@ -164,10 +168,23 @@ def _read_csv_matrix(raw_bytes: bytes) -> list[list[str]]:
 
     reader = csv.reader(io.StringIO(decoded), delimiter=delimiter)
     matrix: list[list[str]] = []
-    for row in reader:
-        cleaned = [_cell_to_str(cell) for cell in row]
-        if any(cleaned):
-            matrix.append(cleaned)
+    empty_streak = 0
+    try:
+        for row in reader:
+            cleaned = [_cell_to_str(cell) for cell in row[:MAX_IMPORT_COLS]]
+            if any(cleaned):
+                empty_streak = 0
+                matrix.append(cleaned)
+                if len(matrix) > MAX_IMPORT_ROWS:
+                    raise ValueError(
+                        f"CSV 데이터 행 수가 허용 상한({MAX_IMPORT_ROWS:,}행)을 초과했습니다."
+                    )
+            else:
+                empty_streak += 1
+                if matrix and empty_streak >= MAX_CONSECUTIVE_EMPTY_ROWS:
+                    break
+    except csv.Error as exc:
+        raise ValueError(f"CSV 파일 형식을 해석할 수 없습니다: {exc}") from exc
     return matrix
 
 
@@ -176,8 +193,15 @@ def _read_xlsx_sheets(
     sheet_name: Optional[str] = None,
 ) -> tuple[tuple[str, ...], str, list[list[str]]]:
     import openpyxl
+    from openpyxl.utils.exceptions import InvalidFileException
 
-    wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+    except (zipfile.BadZipFile, InvalidFileException, KeyError, OSError, EOFError) as exc:
+        raise ValueError(
+            "엑셀(.xlsx) 파일이 손상되었거나 암호화되었거나 실제 형식이 확장자와 다릅니다. "
+            "엑셀에서 .xlsx 형식으로 다시 저장 후 업로드해 주세요."
+        ) from exc
     try:
         names = tuple(wb.sheetnames)
         if not names:
@@ -185,11 +209,25 @@ def _read_xlsx_sheets(
         target = sheet_name if (sheet_name and sheet_name in names) else names[0]
         ws = wb[target]
         matrix: list[list[str]] = []
-        for row in ws.iter_rows(values_only=True):
+        empty_streak = 0
+        for row in ws.iter_rows(max_col=MAX_IMPORT_COLS, values_only=True):
             cleaned = [_cell_to_str(cell) for cell in row]
             if any(cleaned):
+                empty_streak = 0
                 matrix.append(cleaned)
+                if len(matrix) > MAX_IMPORT_ROWS:
+                    raise ValueError(
+                        f"엑셀 데이터 행 수가 허용 상한({MAX_IMPORT_ROWS:,}행)을 초과했습니다."
+                    )
+            else:
+                empty_streak += 1
+                if matrix and empty_streak >= MAX_CONSECUTIVE_EMPTY_ROWS:
+                    break
         return names, target, matrix
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"엑셀(.xlsx) 시트를 읽는 중 오류가 발생했습니다: {exc}") from exc
     finally:
         wb.close()
 
@@ -200,17 +238,34 @@ def _read_xls_sheets(
 ) -> tuple[tuple[str, ...], str, list[list[str]]]:
     import xlrd
 
-    wb = xlrd.open_workbook(file_contents=raw_bytes)
+    try:
+        wb = xlrd.open_workbook(file_contents=raw_bytes)
+    except (xlrd.biffh.XLRDError, OSError, EOFError, ValueError) as exc:
+        raise ValueError(
+            "구버전 엑셀(.xls) 파일이 손상되었거나 실제 형식이 확장자와 다릅니다. "
+            "엑셀에서 .xlsx 형식으로 변환 후 업로드해 주세요."
+        ) from exc
     names = tuple(wb.sheet_names())
     if not names:
         raise ValueError("엑셀(.xls) 파일에 시트가 없습니다.")
     target = sheet_name if (sheet_name and sheet_name in names) else names[0]
     ws = wb.sheet_by_name(target)
+    max_cols = min(ws.ncols, MAX_IMPORT_COLS)
     matrix: list[list[str]] = []
+    empty_streak = 0
     for r in range(ws.nrows):
-        cleaned = [_cell_to_str(ws.cell_value(r, c)) for c in range(ws.ncols)]
+        cleaned = [_cell_to_str(ws.cell_value(r, c)) for c in range(max_cols)]
         if any(cleaned):
+            empty_streak = 0
             matrix.append(cleaned)
+            if len(matrix) > MAX_IMPORT_ROWS:
+                raise ValueError(
+                    f"엑셀(.xls) 데이터 행 수가 허용 상한({MAX_IMPORT_ROWS:,}행)을 초과했습니다."
+                )
+        else:
+            empty_streak += 1
+            if matrix and empty_streak >= MAX_CONSECUTIVE_EMPTY_ROWS:
+                break
     return names, target, matrix
 
 
@@ -338,14 +393,21 @@ def parse_spreadsheet_bytes(
     )
 
     effective_mapping = dict(auto_mapping)
-    if column_mapping_override:
+    if column_mapping_override is not None:
+        if not isinstance(column_mapping_override, dict):
+            raise ValueError("columnMapping은 객체 형식이어야 합니다.")
         for key in effective_mapping:
             if key in column_mapping_override:
                 val = column_mapping_override[key]
                 if val is None or val == "":
                     effective_mapping[key] = None
+                elif isinstance(val, bool):
+                    raise ValueError(f"유효하지 않은 컬럼 매핑 인덱스입니다 ({key}).")
                 else:
-                    idx = int(val)
+                    try:
+                        idx = int(val)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(f"유효하지 않은 컬럼 매핑 인덱스입니다 ({key}).") from exc
                     effective_mapping[key] = idx if idx >= 0 else None
 
     def _get(row: list[str], col_idx: Optional[int]) -> str:

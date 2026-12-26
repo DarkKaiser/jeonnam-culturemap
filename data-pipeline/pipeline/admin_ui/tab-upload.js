@@ -849,7 +849,7 @@ export function initUploadTab() {
     }
     await withBusy($("commitUploadBtn"), "반영 요청 중...", async () => {
       try {
-        await api("/api/uploads/commit", {
+        const res = await api("/api/uploads/commit", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -857,6 +857,7 @@ export function initUploadTab() {
             publishAfter,
           }),
         });
+        hooks.trackStartedJob(res.job);
         clearPreviewPanel();
         showToast("반영 및 지오코딩 작업이 시작되었습니다.", "info");
         await hooks.refreshStatus();

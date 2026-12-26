@@ -326,6 +326,7 @@ async function searchDrawerCandidates() {
 }
 
 let drawerOpenSeq = 0;
+let regeocodeInFlight = false;
 
 export async function openStoreDrawer(storeId, listIds, { scrollRow = false } = {}) {
   if (Array.isArray(listIds)) state.currentListIds = listIds;
@@ -548,14 +549,15 @@ async function saveDrawerCoord({
   skipReload = false,
   skipAutoNext = false,
   preValidatedCoords = null,
+  targetStoreId = "",
 } = {}) {
-  if (!state.currentStore) return { ok: false };
+  const prevId = targetStoreId || state.currentStore?.id || "";
+  if (!prevId || !isSameOpenDrawer(prevId)) return { ok: false };
   const coordCheck =
     preValidatedCoords ||
     validateManualCoords($("drLat").value, $("drLng").value, { allowEmpty: false });
   if (!coordCheck.ok) return { ok: false };
   const basicDirty = isDrawerBasicDirty();
-  const prevId = state.currentStore.id;
   const prevIdx = state.currentListIds.indexOf(prevId);
   let result = { ok: false };
 
@@ -623,11 +625,18 @@ async function saveDrawerAll() {
   await withBusy($("drSaveAllBtn"), "전체 저장 중...", async () => {
     const basicRes = await saveDrawerBasicInfo({ silentSuccess: true, skipReload: true });
     if (!basicRes.ok) return;
+    if (!isSameOpenDrawer(prevId)) {
+      hooks.refreshStatus();
+      await reloadActiveStoreList();
+      showToast("기본 정보는 저장되었으나 매장 전환으로 좌표 저장이 취소되었습니다.", "warn");
+      return;
+    }
     const coordRes = await saveDrawerCoord({
       silentSuccess: true,
       skipReload: true,
       skipAutoNext: true,
       preValidatedCoords: coordCheck,
+      targetStoreId: prevId,
     });
     hooks.refreshStatus();
     const reloadedIds = await reloadActiveStoreList();
@@ -643,62 +652,69 @@ async function saveDrawerAll() {
 }
 
 async function executeSingleRegeocode(triggerBtn) {
-  if (!state.currentStore) return;
-  if (isDrawerBasicDirty()) {
-    const saveFirst = await openConfirmModal({
-      title: "미저장 기본 정보 확인",
-      message:
-        "수정 중인 기본 정보(주소·상호명 등)가 아직 저장되지 않았습니다.\n먼저 저장한 뒤 수정된 정보로 재지오코딩을 실행할까요?",
-      alertText: "저장하지 않고 재지오코딩하면 변경 전 DB 주소로 조회됩니다.",
-      alertVariant: "alert-warn",
-      okText: "저장 후 재지오코딩",
-      okVariant: "btn-primary",
-    });
-    if (!saveFirst) return;
-    const saved = await saveDrawerBasicInfo({ silentSuccess: true, skipReload: true });
-    if (!saved.ok) return;
-  } else if (state.currentStore.isManualCoord) {
-    const ok = await openConfirmModal({
-      title: "수동 좌표 교체 확인",
-      message: `'${state.currentStore.name}' 매장에는 수동 지정 좌표가 등록되어 있습니다.\n단건 재지오코딩을 실행하면 기존 수동 좌표가 해제되고 자동 조회 결과로 교체됩니다.`,
-      alertText: "자동 조회가 실패하면 위치 미확인 상태로 변경됩니다.",
-      alertVariant: "alert-warn",
-      okText: "재지오코딩 실행",
-      okVariant: "btn-primary",
-    });
-    if (!ok) return;
-  }
-  const basicDirty = isDrawerBasicDirty();
-  const prevId = state.currentStore.id;
-  const prevIdx = state.currentListIds.indexOf(prevId);
-  await withBusy(triggerBtn, "지오코딩 중...", async () => {
-    try {
-      const res = await api(
-        `/api/stores/${encodeURIComponent(prevId)}/regeocode`,
-        { method: "POST" }
-      );
-      if (isSameOpenDrawer(prevId)) {
-        fillDrawer(res.store, { preserveBasic: basicDirty });
-      }
-      if (res.geocoded) {
-        showToast(`지오코딩 성공 (${res.stage})`, "success");
-      } else if (res.preservedExisting) {
-        showToast(
-          `지오코딩 일시 실패(${res.detail || "API 오류"})로 기존 좌표를 유지했습니다.`,
-          "warn"
-        );
-      } else {
-        showToast(`지오코딩 실패: ${res.detail}`, "warn");
-      }
-      hooks.refreshStatus();
-      const reloadedIds = await reloadActiveStoreList();
-      if (res.geocoded && isSameOpenDrawer(prevId)) {
-        maybeAutoAdvanceDrawer({ prevId, prevIdx, reloadedIds });
-      }
-    } catch (err) {
-      showToast(err.message, "error");
+  if (!state.currentStore || regeocodeInFlight) return;
+  const targetStoreId = state.currentStore.id;
+  const targetStoreName = state.currentStore.name;
+  const hadManualCoord = Boolean(state.currentStore.isManualCoord);
+  regeocodeInFlight = true;
+  try {
+    if (isDrawerBasicDirty()) {
+      const saveFirst = await openConfirmModal({
+        title: "미저장 기본 정보 확인",
+        message:
+          "수정 중인 기본 정보(주소·상호명 등)가 아직 저장되지 않았습니다.\n먼저 저장한 뒤 수정된 정보로 재지오코딩을 실행할까요?",
+        alertText: "저장하지 않고 재지오코딩하면 변경 전 DB 주소로 조회됩니다.",
+        alertVariant: "alert-warn",
+        okText: "저장 후 재지오코딩",
+        okVariant: "btn-primary",
+      });
+      if (!saveFirst || !isSameOpenDrawer(targetStoreId)) return;
+      const saved = await saveDrawerBasicInfo({ silentSuccess: true, skipReload: true });
+      if (!saved.ok || !isSameOpenDrawer(targetStoreId)) return;
+    } else if (hadManualCoord) {
+      const ok = await openConfirmModal({
+        title: "수동 좌표 교체 확인",
+        message: `'${targetStoreName}' 매장에는 수동 지정 좌표가 등록되어 있습니다.\n단건 재지오코딩을 실행하면 기존 수동 좌표가 해제되고 자동 조회 결과로 교체됩니다.`,
+        alertText: "자동 조회가 실패하면 위치 미확인 상태로 변경됩니다.",
+        alertVariant: "alert-warn",
+        okText: "재지오코딩 실행",
+        okVariant: "btn-primary",
+      });
+      if (!ok || !isSameOpenDrawer(targetStoreId)) return;
     }
-  });
+    const basicDirty = isDrawerBasicDirty();
+    const prevIdx = state.currentListIds.indexOf(targetStoreId);
+    await withBusy(triggerBtn, "지오코딩 중...", async () => {
+      try {
+        const res = await api(
+          `/api/stores/${encodeURIComponent(targetStoreId)}/regeocode`,
+          { method: "POST" }
+        );
+        if (isSameOpenDrawer(targetStoreId)) {
+          fillDrawer(res.store, { preserveBasic: basicDirty });
+        }
+        if (res.geocoded) {
+          showToast(`지오코딩 성공 (${res.stage})`, "success");
+        } else if (res.preservedExisting) {
+          showToast(
+            `지오코딩 일시 실패(${res.detail || "API 오류"})로 기존 좌표를 유지했습니다.`,
+            "warn"
+          );
+        } else {
+          showToast(`지오코딩 실패: ${res.detail}`, "warn");
+        }
+        hooks.refreshStatus();
+        const reloadedIds = await reloadActiveStoreList();
+        if (res.geocoded && isSameOpenDrawer(targetStoreId)) {
+          maybeAutoAdvanceDrawer({ prevId: targetStoreId, prevIdx, reloadedIds });
+        }
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  } finally {
+    regeocodeInFlight = false;
+  }
 }
 
 export function initDrawer() {
@@ -853,21 +869,23 @@ export function initDrawer() {
 
   $("drDeleteRestoreBtn").addEventListener("click", async () => {
     if (!state.currentStore) return;
+    const sid = state.currentStore.id;
+    const storeName = state.currentStore.name;
     const isDelete = state.currentStore.status === "active";
+    const isLocked = Boolean(state.currentStore.isManualLocked);
     if (isDelete) {
       const ok = await openConfirmModal({
         title: "사용처 삭제 확인",
-        message: `'${state.currentStore.name}' 사용처를 삭제 처리하시겠습니까?`,
-        alertText: state.currentStore.isManualLocked
+        message: `'${storeName}' 사용처를 삭제 처리하시겠습니까?`,
+        alertText: isLocked
           ? "수동편집 보호(🔒)가 설정된 매장입니다. 삭제 후에도 목록에서 복구할 수 있습니다."
           : "",
         alertVariant: "alert-warn",
         okText: "삭제 처리",
         okVariant: "btn-danger",
       });
-      if (!ok) return;
+      if (!ok || !isSameOpenDrawer(sid)) return;
     }
-    const sid = state.currentStore.id;
     const prevIdx = state.currentListIds.indexOf(sid);
     const basicDirty = isDrawerBasicDirty();
     const coordDirty = isDrawerCoordDirty();
@@ -912,16 +930,17 @@ export function initDrawer() {
       showToast("수동 지정 좌표가 있는 매장에서만 해제할 수 있습니다.", "warn");
       return;
     }
+    const targetStoreId = state.currentStore.id;
+    const targetStoreName = state.currentStore.name;
     const ok = await openConfirmModal({
       title: "수동 좌표 해제 확인",
-      message: `'${state.currentStore.name}'의 수동 지정 좌표를 해제하시겠습니까?`,
+      message: `'${targetStoreName}'의 수동 지정 좌표를 해제하시겠습니까?`,
       alertText: "해제 후 위치 미확인 상태로 변경되며, 필요 시 재지오코딩을 실행해야 합니다.",
       alertVariant: "alert-warn",
       okText: "수동 좌표 해제",
       okVariant: "btn-danger",
     });
-    if (!ok) return;
-    const targetStoreId = state.currentStore.id;
+    if (!ok || !isSameOpenDrawer(targetStoreId)) return;
     const basicDirty = isDrawerBasicDirty();
     await withBusy(
       $("drClearCoordBtn"),

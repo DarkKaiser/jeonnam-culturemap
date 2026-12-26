@@ -514,11 +514,12 @@ export function initCommonUIEvents() {
     if (!ids.length) return;
     await withBusy($("retryJobFailBtn"), "요청 중...", async () => {
       try {
-        await api("/api/geocode-failures/retry", {
+        const res = await api("/api/geocode-failures/retry", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ storeIds: ids }),
         });
+        hooks.trackStartedJob(res.job);
         showToast(
           `실패 ${Math.min(ids.length, MAX_BATCH_REGEOCODE)}건 재지오코딩을 시작했습니다.`,
           "info"

@@ -288,6 +288,8 @@ class AdminUploadRoutesMixin:
                     if fields.get("columnMapping")
                     else None
                 )
+                if col_map is not None and not isinstance(col_map, dict):
+                    raise ValueError("columnMapping은 JSON 객체여야 합니다.")
                 staged = StagedUpload(
                     token=secrets.token_urlsafe(18),
                     filename=Path(filename).name,
@@ -308,11 +310,13 @@ class AdminUploadRoutesMixin:
                 sheet_name_set = "sheetName" in body
                 sheet_name_val = (body["sheetName"] or None) if sheet_name_set else None
                 header_row_set = "headerRowIndex" in body
-                header_row_val = (
-                    None
-                    if (not header_row_set or body["headerRowIndex"] is None)
-                    else int(body["headerRowIndex"])
-                )
+                raw_header_row = body.get("headerRowIndex")
+                if not header_row_set or raw_header_row is None or raw_header_row == "":
+                    header_row_val = None
+                elif isinstance(raw_header_row, bool):
+                    raise ValueError("headerRowIndex는 정수여야 합니다.")
+                else:
+                    header_row_val = int(raw_header_row)
                 col_map_set = "columnMapping" in body
                 col_map_val: Optional[dict[str, Optional[int]]] = None
                 if col_map_set:
@@ -348,7 +352,7 @@ class AdminUploadRoutesMixin:
                 parsed, plan, preview_token=staged.token, filename=staged.filename
             )
             self._send_json(HTTPStatus.OK, resp)
-        except (ValueError, KeyError, json.JSONDecodeError) as exc:
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "preview_failed", "message": str(exc)},

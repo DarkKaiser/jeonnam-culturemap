@@ -197,6 +197,7 @@ class UploadPreviewStore:
 
 @dataclass
 class BackgroundJobState:
+    job_id: int = 0
     running: bool = False
     job_type: str = ""
     phase: str = ""
@@ -210,6 +211,7 @@ class BackgroundJobState:
     def to_dict(self) -> dict[str, Any]:
         pct = round((self.processed / self.total) * 100.0, 1) if self.total > 0 else 0.0
         return {
+            "jobId": self.job_id,
             "running": self.running,
             "jobType": self.job_type,
             "phase": self.phase,
@@ -294,8 +296,10 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.preview_store = UploadPreviewStore()
         self._job_lock = threading.Lock()
         self._publish_lock = threading.Lock()
+        self._shutdown_event = threading.Event()
         self._publishing = False
         self._active_job_thread: Optional[threading.Thread] = None
+        self._next_job_id = 0
         self.job_state = BackgroundJobState()
         super().__init__(server_address, AdminRequestHandler)
 
@@ -347,7 +351,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
             return self.job_state.to_dict()
 
     def wait_for_active_job(self, timeout: float = 5.0) -> None:
-        """종료 시 실행 중인 백그라운드 작업/배포 스레드가 정리되도록 유예 대기한다."""
+        """종료 시 실행 중인 백그라운드 작업/배포 스레드에 중단 신호를 보내고 정리 대기한다."""
+        self._shutdown_event.set()
         with self._job_lock:
             t = self._active_job_thread
         if t is not None and t.is_alive():
@@ -419,7 +424,9 @@ class AdminHTTPServer(ThreadingHTTPServer):
         with self._job_lock:
             if self.job_state.running or self._publishing:
                 raise RuntimeError("이미 다른 반영/지오코딩 또는 배포 작업이 실행 중입니다.")
+            self._next_job_id += 1
             self.job_state = BackgroundJobState(
+                job_id=self._next_job_id,
                 running=True,
                 job_type="upload_commit",
                 phase="엑셀 파싱 및 반영 계획 계산 중...",
@@ -451,6 +458,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
                     filename=staged.filename,
                     geocoder=self.geocoder,
                     progress_callback=_progress,
+                    stop_event=self._shutdown_event,
                 )
                 geo_targets = sum(1 for a in plan.actions if a.needs_geocode)
                 geo_failed = int(result.get("geocodeFailedInRun") or 0)
@@ -465,6 +473,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
                         f"• 대상 {geo_targets:,}건 중 {geo_failed:,}건 실패 ({fail_pct:.1f}%)"
                     )
                 if publish_after:
+                    if self._shutdown_event.is_set():
+                        raise RuntimeError("서버 종료로 자동 번들 배포가 중단되었습니다.")
                     with self._job_lock:
                         self.job_state.phase = "앱 번들 배포 중..."
                     pub = self.publish_bundle(trigger="upload_auto_publish")
@@ -512,7 +522,9 @@ class AdminHTTPServer(ThreadingHTTPServer):
         with self._job_lock:
             if self.job_state.running or self._publishing:
                 raise RuntimeError("이미 다른 작업이 실행 중입니다.")
+            self._next_job_id += 1
             self.job_state = BackgroundJobState(
+                job_id=self._next_job_id,
                 running=True,
                 job_type="batch_regeocode",
                 phase="일괄 재지오코딩 중...",
@@ -527,6 +539,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
             failed_items: list[dict[str, str]] = []
             try:
                 for idx, sid in enumerate(unique_ids, start=1):
+                    if self._shutdown_event.is_set():
+                        raise RuntimeError("서버 종료로 일괄 재지오코딩이 중단되었습니다.")
                     item = self.db.get_store(sid)
                     if item is not None:
                         ns = NormalizedStore(
@@ -800,7 +814,7 @@ class AdminRequestHandler(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "invalid_query_param", "message": str(exc)},
             )
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
             logger.debug("[ADMIN] 클라이언트 연결 종료: %s", self.path)
         except Exception as exc:
             logger.exception("[ADMIN] 요청 처리 중 예외 (%s %s): %s", self.command, self.path, exc)
@@ -890,11 +904,14 @@ class AdminRequestHandler(
             return
 
         if path == "/api/status":
-            if not self._require_auth():
+            sess = self._require_auth()
+            if not sess:
                 return
             self._send_json(
                 HTTPStatus.OK,
                 {
+                    "username": sess.username,
+                    "csrfToken": sess.csrf_token,
                     "stats": self.server.db.get_summary_stats(),
                     "job": self.server.get_job_snapshot(),
                     "build": self.server.build_meta,

@@ -467,11 +467,12 @@ export function initStoresTab() {
       "요청 중...",
       async () => {
         try {
-          await api("/api/geocode-failures/retry", {
+          const res = await api("/api/geocode-failures/retry", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ storeIds: ids }),
           });
+          hooks.trackStartedJob(res.job);
           showToast(`${effCount}건 일괄 재지오코딩을 시작했습니다.`, "info");
           await hooks.refreshStatus();
           hooks.scheduleStatusPoll();
