@@ -159,10 +159,14 @@ fun MainScreen(viewModel: MainMapViewModel) {
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
+    val searchSnackbarHostState = remember { SnackbarHostState() }
+    val listSnackbarHostState = remember { SnackbarHostState() }
+    val bookmarksSnackbarHostState = remember { SnackbarHostState() }
 
     val storesInBounds by viewModel.storesInBounds.collectAsStateWithLifecycle()
     val sigunguCounts by viewModel.sigunguCounts.collectAsStateWithLifecycle()
     val allSigunguCounts by viewModel.allSigunguCounts.collectAsStateWithLifecycle()
+    val searchSigunguCounts by viewModel.searchSigunguCounts.collectAsStateWithLifecycle()
     val ungeocodedCount by viewModel.ungeocodedCount.collectAsStateWithLifecycle()
     val displayMode by viewModel.displayMode.collectAsStateWithLifecycle()
     val coordinateGroups by viewModel.coordinateGroups.collectAsStateWithLifecycle()
@@ -221,6 +225,16 @@ fun MainScreen(viewModel: MainMapViewModel) {
         buildingGroupLazyState.scrollToItem(0)
     }
 
+    LaunchedEffect(showSearchOverlay) {
+        if (!showSearchOverlay) searchSnackbarHostState.currentSnackbarData?.dismiss()
+    }
+    LaunchedEffect(showListSheet) {
+        if (!showListSheet) listSnackbarHostState.currentSnackbarData?.dismiss()
+    }
+    LaunchedEffect(showBookmarksSheet) {
+        if (!showBookmarksSheet) bookmarksSnackbarHostState.currentSnackbarData?.dismiss()
+    }
+
     val deadlineInfo = remember(policyInfo.deadlineDate) {
         CultureCardDeadlineCalculator.calculate(policyInfo.deadlineDate)
     }
@@ -268,6 +282,7 @@ fun MainScreen(viewModel: MainMapViewModel) {
     fun viewSearchResultsOnMap() {
         searchCommittedInOverlay = true
         viewModel.commitSearchQuery(searchQuery)
+        viewModel.setOnlyBookmarked(false)
         viewModel.setOnlyUngeocoded(false)
         showSearchOverlay = false
         focusCameraOnStores(searchResults)
@@ -287,14 +302,22 @@ fun MainScreen(viewModel: MainMapViewModel) {
         viewModel.clearMapSelection()
     }
 
+    fun activeSnackbarHostState(): SnackbarHostState = when {
+        showBookmarksSheet && selectedStore == null -> bookmarksSnackbarHostState
+        showListSheet && selectedStore == null -> listSnackbarHostState
+        showSearchOverlay -> searchSnackbarHostState
+        else -> snackbarHostState
+    }
+
     fun showMessage(
         message: String,
         actionLabel: String? = null,
         onAction: (() -> Unit)? = null,
     ) {
+        val targetHost = activeSnackbarHostState()
         scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            val result = snackbarHostState.showSnackbar(
+            targetHost.currentSnackbarData?.dismiss()
+            val result = targetHost.showSnackbar(
                 message = message,
                 actionLabel = actionLabel,
                 duration = if (actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short,
@@ -918,6 +941,8 @@ fun MainScreen(viewModel: MainMapViewModel) {
             ungeocodedCount = ungeocodedCount,
             sortOption = sortOption,
             hasUserLocation = userLocation != null,
+            isLocating = isLocating,
+            snackbarHostState = searchSnackbarHostState,
             recentSearches = recentSearches,
             results = searchResults,
             storeNotes = storeNotes,
@@ -962,14 +987,15 @@ fun MainScreen(viewModel: MainMapViewModel) {
 
     // 전남 22개 시·군 선택 바텀시트
     if (showSigunguSheet) {
+        val pickerSigunguCounts = if (showSearchOverlay) searchSigunguCounts else allSigunguCounts
         SigunguPickerSheet(
             selectedSigungu = selectedSigungu,
             activeCardIssuer = cardIssuer,
-            sigunguCounts = allSigunguCounts,
+            sigunguCounts = pickerSigunguCounts,
             onResetCardIssuerToAll = { viewModel.selectCardIssuer(CardIssuerFilter.ALL) },
             onSelectSigungu = { region ->
                 val countForRegion = if (region != null) {
-                    allSigunguCounts.firstOrNull { it.sigungu == region }?.count ?: 0
+                    pickerSigunguCounts.firstOrNull { it.sigungu == region }?.count ?: 0
                 } else {
                     -1
                 }
@@ -994,7 +1020,6 @@ fun MainScreen(viewModel: MainMapViewModel) {
     // 이 지역 사용처 목록 바텀시트 (상세 시트 닫기 시 목록과 스크롤 상태 유지)
     if (showListSheet && selectedStore == null) {
         val listSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        val listSnackbarHostState = remember { SnackbarHostState() }
         val showScrollToTop by remember(listSheetLazyState) {
             derivedStateOf { listSheetLazyState.firstVisibleItemIndex > 3 }
         }
@@ -1077,12 +1102,19 @@ fun MainScreen(viewModel: MainMapViewModel) {
                                     modifier = Modifier.weight(1f),
                                 )
                                 TextButton(
-                                    onClick = {
-                                        showListSheet = false
-                                        requestMyLocation()
-                                    },
+                                    onClick = { requestMyLocation(moveCamera = false) },
+                                    enabled = !isLocating,
                                 ) {
-                                    Text("내 위치 켜기")
+                                    if (isLocating) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("확인 중")
+                                    } else {
+                                        Text("내 위치 켜기")
+                                    }
                                 }
                             }
                         }
@@ -1300,6 +1332,9 @@ fun MainScreen(viewModel: MainMapViewModel) {
             onSaveNote = { viewModel.saveStoreNote(store.id, it) },
             onViewOnMap = if (hasParentListContext && store.hasLocation) {
                 {
+                    if (showSearchOverlay && !store.isBookmarked) {
+                        viewModel.setOnlyBookmarked(false)
+                    }
                     showSearchOverlay = false
                     showListSheet = false
                     showBookmarksSheet = false
@@ -1344,12 +1379,11 @@ fun MainScreen(viewModel: MainMapViewModel) {
             storeNotes = storeNotes,
             sortOption = bookmarkSortOption,
             hasUserLocation = userLocation != null,
+            isLocating = isLocating,
             listState = bookmarksLazyState,
+            snackbarHostState = bookmarksSnackbarHostState,
             onChangeSortOption = { viewModel.setBookmarkSortOption(it) },
-            onRequestLocation = {
-                showBookmarksSheet = false
-                requestMyLocation()
-            },
+            onRequestLocation = { requestMyLocation(moveCamera = false) },
             onViewBookmarksOnMap = { viewBookmarksOnMap() },
             onSelectStore = { store -> viewModel.selectStore(store, moveCamera = false) },
             onToggleBookmark = { viewModel.toggleBookmark(it) },

@@ -328,6 +328,18 @@ class MainMapViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /** 검색 오버레이(전체 사용처 대상)에서 시·군 선택 시트 건수를 표시하기 위한 집계 */
+    val searchSigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedFilter.flatMapLatest { f ->
+        repository.observeSigunguCounts(
+            bounds = GeoBounds.JEONNAM_DEFAULT,
+            query = f.query,
+            categories = f.categories,
+            sigungu = null,
+            cardIssuer = f.cardIssuer,
+            onlyBookmarked = false,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val ungeocodedCount: StateFlow<Int> = combine(
         _searchQuery.debounce(150),
         _selectedCategories,

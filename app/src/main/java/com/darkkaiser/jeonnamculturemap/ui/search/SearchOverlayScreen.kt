@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -90,6 +91,8 @@ fun SearchOverlayScreen(
     ungeocodedCount: Int,
     sortOption: SortOption,
     hasUserLocation: Boolean,
+    isLocating: Boolean = false,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     recentSearches: List<String>,
     results: List<Store>,
     storeNotes: Map<String, String>,
@@ -117,7 +120,6 @@ fun SearchOverlayScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val showScrollToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
 
@@ -330,6 +332,7 @@ fun SearchOverlayScreen(
 
                 if (sortOption == SortOption.DISTANCE && !hasUserLocation && results.isNotEmpty() && !onlyUngeocoded) {
                     SearchLocationPromptBanner(
+                        isLocating = isLocating,
                         onRequestLocation = {
                             keyboardController?.hide()
                             focusManager.clearFocus()
@@ -341,53 +344,53 @@ fun SearchOverlayScreen(
 
             HorizontalDivider()
 
-            if (results.isEmpty() && !showRecentSection) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Outlined.SearchOff,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(48.dp),
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "조건에 맞는 사용처가 없습니다",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (hasActiveExtraFilters) {
-                                "적용 중인 시·군 또는 업종 필터를 해제하거나\n다른 검색어로 다시 찾아보세요."
-                            } else {
-                                "상호명, 도로명 주소 또는 업종명으로\n다시 검색해 보세요."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                        if (hasAnyFilterOrQuery) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            FilledTonalButton(onClick = onResetFilters) {
-                                Text("검색어 및 필터 초기화")
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                if (results.isEmpty() && !showRecentSection) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Outlined.SearchOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(48.dp),
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "조건에 맞는 사용처가 없습니다",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (hasActiveExtraFilters) {
+                                    "적용 중인 시·군 또는 업종 필터를 해제하거나\n다른 검색어로 다시 찾아보세요."
+                                } else {
+                                    "상호명, 도로명 주소 또는 업종명으로\n다시 검색해 보세요."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (hasAnyFilterOrQuery) {
+                                Spacer(modifier = Modifier.height(16.dp))
+                                FilledTonalButton(onClick = onResetFilters) {
+                                    Text("검색어 및 필터 초기화")
+                                }
                             }
                         }
                     }
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
+                } else {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -395,131 +398,132 @@ fun SearchOverlayScreen(
                             .navigationBarsPadding(),
                         contentPadding = PaddingValues(bottom = 24.dp),
                     ) {
-                    if (showRecentSection) {
-                        item(key = "recent_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 8.dp, top = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("최근 검색어", style = MaterialTheme.typography.labelLarge)
-                                TextButton(onClick = onClearRecent) { Text("전체 삭제") }
+                        if (showRecentSection) {
+                            item(key = "recent_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("최근 검색어", style = MaterialTheme.typography.labelLarge)
+                                    TextButton(onClick = onClearRecent) { Text("전체 삭제") }
+                                }
                             }
-                        }
-                        items(recentSearches, key = { "recent:$it" }) { term ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clickable {
-                                        onSelectRecent(term)
-                                        keyboardController?.hide()
-                                        focusManager.clearFocus()
-                                    }
-                                    .padding(start = 16.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.History,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = term,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(onClick = { onDeleteRecent(term) }) {
+                            items(recentSearches, key = { "recent:$it" }) { term ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clickable {
+                                            onSelectRecent(term)
+                                            keyboardController?.hide()
+                                            focusManager.clearFocus()
+                                        }
+                                        .padding(start = 16.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "$term 삭제",
+                                        imageVector = Icons.Outlined.History,
+                                        contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp),
                                     )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = term,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(onClick = { onDeleteRecent(term) }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "$term 삭제",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            item(key = "recent_divider") {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            }
+                            if (deferResultsHeaderBelowRecent) {
+                                item(key = "deferred_results_header") {
+                                    SearchResultsSummaryHeader(
+                                        resultCount = results.size,
+                                        isInitialBrowse = true,
+                                        onlyUngeocoded = onlyUngeocoded,
+                                        showViewOnMap = false,
+                                        sortOption = sortOption,
+                                        onToggleSort = {
+                                            val next = if (sortOption == SortOption.DISTANCE) SortOption.NAME else SortOption.DISTANCE
+                                            onChangeSortOption(next)
+                                        },
+                                        onViewResultsOnMap = {},
+                                    )
+                                    if (sortOption == SortOption.DISTANCE && !hasUserLocation && results.isNotEmpty() && !onlyUngeocoded) {
+                                        SearchLocationPromptBanner(
+                                            isLocating = isLocating,
+                                            onRequestLocation = {
+                                                keyboardController?.hide()
+                                                focusManager.clearFocus()
+                                                onRequestLocation()
+                                            },
+                                        )
+                                    }
+                                    HorizontalDivider()
                                 }
                             }
                         }
-                        item(key = "recent_divider") {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        }
-                        if (deferResultsHeaderBelowRecent) {
-                            item(key = "deferred_results_header") {
-                                SearchResultsSummaryHeader(
-                                    resultCount = results.size,
-                                    isInitialBrowse = true,
-                                    onlyUngeocoded = onlyUngeocoded,
-                                    showViewOnMap = false,
-                                    sortOption = sortOption,
-                                    onToggleSort = {
-                                        val next = if (sortOption == SortOption.DISTANCE) SortOption.NAME else SortOption.DISTANCE
-                                        onChangeSortOption(next)
-                                    },
-                                    onViewResultsOnMap = {},
-                                )
-                                if (sortOption == SortOption.DISTANCE && !hasUserLocation && results.isNotEmpty() && !onlyUngeocoded) {
-                                    SearchLocationPromptBanner(
-                                        onRequestLocation = {
-                                            keyboardController?.hide()
-                                            focusManager.clearFocus()
-                                            onRequestLocation()
-                                        },
+
+                        if (results.isEmpty()) {
+                            item(key = "empty_results") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.SearchOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(44.dp),
                                     )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = "조건에 맞는 사용처가 없습니다",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    if (hasAnyFilterOrQuery) {
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        FilledTonalButton(onClick = onResetFilters) {
+                                            Text("검색어 및 필터 초기화")
+                                        }
+                                    }
                                 }
+                            }
+                        } else {
+                            items(results, key = { it.id }) { store ->
+                                StoreRowItem(
+                                    store = store,
+                                    note = storeNotes[store.id],
+                                    onClick = {
+                                        keyboardController?.hide()
+                                        onSelectStore(store)
+                                    },
+                                    onToggleBookmark = { handleBookmarkToggle(store) },
+                                )
                                 HorizontalDivider()
                             }
                         }
                     }
-
-                    if (results.isEmpty()) {
-                        item(key = "empty_results") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(32.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.SearchOff,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(44.dp),
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = "조건에 맞는 사용처가 없습니다",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center,
-                                )
-                                if (hasAnyFilterOrQuery) {
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    FilledTonalButton(onClick = onResetFilters) {
-                                        Text("검색어 및 필터 초기화")
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        items(results, key = { it.id }) { store ->
-                            StoreRowItem(
-                                store = store,
-                                note = storeNotes[store.id],
-                                onClick = {
-                                    keyboardController?.hide()
-                                    onSelectStore(store)
-                                },
-                                onToggleBookmark = { handleBookmarkToggle(store) },
-                            )
-                            HorizontalDivider()
-                        }
-                    }
-                }
                     if (showScrollToTop) {
                         SmallFloatingActionButton(
                             onClick = { scope.launch { listState.animateScrollToItem(0) } },
@@ -533,14 +537,14 @@ fun SearchOverlayScreen(
                             Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "맨 위로 이동")
                         }
                     }
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
                 }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
         }
     }
@@ -625,6 +629,7 @@ private fun SearchResultsSummaryHeader(
 
 @Composable
 private fun SearchLocationPromptBanner(
+    isLocating: Boolean,
     onRequestLocation: () -> Unit,
 ) {
     Surface(
@@ -651,8 +656,20 @@ private fun SearchLocationPromptBanner(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onRequestLocation) {
-                Text("내 위치 켜기")
+            TextButton(
+                onClick = onRequestLocation,
+                enabled = !isLocating,
+            ) {
+                if (isLocating) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("확인 중")
+                } else {
+                    Text("내 위치 켜기")
+                }
             }
         }
     }

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -63,7 +64,9 @@ fun BookmarksSheet(
     storeNotes: Map<String, String>,
     sortOption: BookmarkSortOption,
     hasUserLocation: Boolean,
+    isLocating: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onChangeSortOption: (BookmarkSortOption) -> Unit,
     onRequestLocation: () -> Unit,
     onViewBookmarksOnMap: () -> Unit,
@@ -71,7 +74,6 @@ fun BookmarksSheet(
     onToggleBookmark: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val snackbarHostState = remember { SnackbarHostState() }
     val showScrollToTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
     val hasMappedBookmarks = remember(stores) { stores.any { it.hasLocation } }
     val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.72f).dp
@@ -163,8 +165,20 @@ fun BookmarksSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = onRequestLocation) {
-                                Text("내 위치 켜기")
+                            TextButton(
+                                onClick = onRequestLocation,
+                                enabled = !isLocating,
+                            ) {
+                                if (isLocating) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("확인 중")
+                                } else {
+                                    Text("내 위치 켜기")
+                                }
                             }
                         }
                     }
