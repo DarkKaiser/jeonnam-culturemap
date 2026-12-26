@@ -99,7 +99,10 @@ class MapOverlayController(
         clusterItems: List<ClusterItem>? = null,
         isSkyview: Boolean = false,
     ) {
-        val signature = "${displayMode.name}:${zoom.toInt()}:${sigunguCounts.hashCode()}:${storesInBounds.size}:${coordinateGroups.size}:$isSkyview:${storesInBounds.firstOrNull()?.id}"
+        val bookmarkedSignature = storesInBounds.fold(0) { acc, store ->
+            if (store.isBookmarked) 31 * acc + store.id.hashCode() else acc
+        }
+        val signature = "${displayMode.name}:${zoom.toInt()}:${sigunguCounts.hashCode()}:${storesInBounds.size}:${coordinateGroups.size}:$isSkyview:${storesInBounds.firstOrNull()?.id}:$bookmarkedSignature"
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
 

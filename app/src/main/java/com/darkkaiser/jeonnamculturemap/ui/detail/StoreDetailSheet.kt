@@ -597,26 +597,37 @@ fun StoreDetailSheet(
         AlertDialog(
             onDismissRequest = { showUnsavedDialog = false },
             title = { Text("작성 중인 메모가 있습니다") },
-            text = { Text("변경한 매장 메모를 저장하지 않고 닫으시겠습니까?\n계속 작성하려면 바깥 영역이나 뒤로가기를 눌러 주세요.") },
+            text = { Text("변경한 매장 메모를 저장하지 않고 닫으시겠습니까?") },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        showUnsavedDialog = false
-                        onSaveNote(noteDraft)
-                        onDismiss()
-                    },
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text("저장 후 닫기")
+                    TextButton(
+                        onClick = {
+                            showUnsavedDialog = false
+                            onDismiss()
+                        },
+                    ) {
+                        Text(
+                            text = "저장 안 함",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            showUnsavedDialog = false
+                            onSaveNote(noteDraft)
+                            onDismiss()
+                        },
+                    ) {
+                        Text("저장 후 닫기")
+                    }
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        showUnsavedDialog = false
-                        onDismiss()
-                    },
-                ) {
-                    Text("저장 안 함")
+                TextButton(onClick = { showUnsavedDialog = false }) {
+                    Text("계속 작성")
                 }
             },
         )

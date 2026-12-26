@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.LocationSearching
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Menu
@@ -63,6 +64,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -132,6 +135,7 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.launch
+import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -211,10 +215,42 @@ fun MainScreen(viewModel: MainMapViewModel) {
         onlyBookmarked ||
         onlyUngeocoded
 
-    fun openSearchOverlay() {
+    fun openSearchOverlay(onlyUngeocodedFilter: Boolean = false) {
         searchQueryBeforeOverlay = searchQuery
         searchCommittedInOverlay = false
+        if (onlyUngeocodedFilter) {
+            viewModel.setOnlyUngeocoded(true)
+        }
         showSearchOverlay = true
+    }
+
+    fun viewSearchResultsOnMap() {
+        searchCommittedInOverlay = true
+        viewModel.commitSearchQuery(searchQuery)
+        viewModel.setOnlyUngeocoded(false)
+        showSearchOverlay = false
+
+        val mapped = searchResults.filter { it.hasLocation }
+        when {
+            mapped.size == 1 -> {
+                viewModel.selectPreviewStore(mapped.first(), moveCamera = true)
+            }
+            mapped.size > 1 -> {
+                val minLat = mapped.minOf { it.latitude!! }
+                val maxLat = mapped.maxOf { it.latitude!! }
+                val minLng = mapped.minOf { it.longitude!! }
+                val maxLng = mapped.maxOf { it.longitude!! }
+                val span = max(maxLat - minLat, maxLng - minLng)
+                val targetZoom = when {
+                    span <= 0.015 -> 14.5
+                    span <= 0.05 -> 13.2
+                    span <= 0.15 -> 12.0
+                    span <= 0.45 -> 10.8
+                    else -> 9.8
+                }
+                viewModel.moveCameraTo((minLat + maxLat) / 2.0, (minLng + maxLng) / 2.0, targetZoom)
+            }
+        }
     }
 
     BackHandler(enabled = drawerState.isOpen) {
@@ -251,11 +287,24 @@ fun MainScreen(viewModel: MainMapViewModel) {
         runCatching { context.startActivity(intent) }
     }
 
+    fun openLocationSettings() {
+        val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+        runCatching { context.startActivity(intent) }
+    }
+
     @SuppressLint("MissingPermission")
     fun fetchCurrentLocation() {
         if (isLocating) return
         isLocating = true
         val fused = LocationServices.getFusedLocationProviderClient(context)
+
+        fun showLocationUnavailableMessage() {
+            showMessage(
+                message = "현재 위치를 확인할 수 없습니다. 위치(GPS) 설정을 확인해 주세요.",
+                actionLabel = "위치 설정",
+                onAction = { openLocationSettings() },
+            )
+        }
 
         fun fallbackCurrentLocation() {
             val tokenSource = CancellationTokenSource()
@@ -265,12 +314,12 @@ fun MainScreen(viewModel: MainMapViewModel) {
                     if (current != null) {
                         viewModel.updateUserLocation(current.latitude, current.longitude, moveCamera = true)
                     } else {
-                        showMessage("현재 위치를 확인할 수 없습니다. 위치(GPS) 설정을 확인해 주세요.")
+                        showLocationUnavailableMessage()
                     }
                 }
                 .addOnFailureListener {
                     isLocating = false
-                    showMessage("현재 위치를 확인할 수 없습니다. 위치(GPS) 설정을 확인해 주세요.")
+                    showLocationUnavailableMessage()
                 }
         }
 
@@ -611,125 +660,140 @@ fun MainScreen(viewModel: MainMapViewModel) {
                 }
             }
 
-            // 우측 지도 컨트롤 버튼 (상단 필터·배너 비겹침 및 엄지 도달성 확보를 위해 하단 기준 배치)
+            // 하단 통합 오버레이 (우측 지도 컨트롤 + 스낵바 + 0건 안내 배너 + 프리뷰 카드/목록 FAB)
+            // 가변 높이 콘텐츠(경고 문구, 2줄 뱃지, 큰 글꼴)에서도 겹치지 않도록 Column으로 동적 배치
             val isSkyview = mapVisualStyle == MapVisualStyle.SKYVIEW
             val hasUserLocation = userLocation != null
             val inactiveFabContainer = MaterialTheme.colorScheme.surface
             val inactiveFabContent = MaterialTheme.colorScheme.onSurface
-            val controlsBottomPadding = if (previewStore != null) 188.dp else 92.dp
+            val activePreview = previewStore
+
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 12.dp, bottom = controlsBottomPadding),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
             ) {
-                SmallFloatingActionButton(
-                    onClick = { viewModel.toggleMapVisualStyle() },
-                    containerColor = if (isSkyview) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        inactiveFabContainer
-                    },
-                    contentColor = if (isSkyview) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        inactiveFabContent
-                    },
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .padding(end = 12.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        Icons.Outlined.Layers,
-                        contentDescription = if (isSkyview) "일반 지도로 전환" else "스카이뷰로 전환",
+                    SmallFloatingActionButton(
+                        onClick = { viewModel.toggleMapVisualStyle() },
+                        containerColor = if (isSkyview) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            inactiveFabContainer
+                        },
+                        contentColor = if (isSkyview) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            inactiveFabContent
+                        },
+                    ) {
+                        Icon(
+                            Icons.Outlined.Layers,
+                            contentDescription = if (isSkyview) "일반 지도로 전환" else "스카이뷰로 전환",
+                        )
+                    }
+                    SmallFloatingActionButton(
+                        onClick = { viewModel.stepZoom(+1) },
+                        containerColor = inactiveFabContainer,
+                        contentColor = inactiveFabContent,
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = "확대")
+                    }
+                    SmallFloatingActionButton(
+                        onClick = { viewModel.stepZoom(-1) },
+                        containerColor = inactiveFabContainer,
+                        contentColor = inactiveFabContent,
+                    ) {
+                        Icon(Icons.Outlined.Remove, contentDescription = "축소")
+                    }
+                    SmallFloatingActionButton(
+                        onClick = { requestMyLocation() },
+                        containerColor = if (hasUserLocation) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            inactiveFabContainer
+                        },
+                        contentColor = if (hasUserLocation) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            inactiveFabContent
+                        },
+                    ) {
+                        if (isLocating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (hasUserLocation) Icons.Outlined.MyLocation else Icons.Outlined.LocationSearching,
+                                contentDescription = "내 위치",
+                            )
+                        }
+                    }
+                }
+
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                )
+
+                if (lastCameraPosition != null && storesInBounds.isEmpty() && activePreview == null && selectedStore == null) {
+                    EmptyMapAreaBanner(
+                        hasActiveFilters = hasActiveFilters,
+                        ungeocodedCount = ungeocodedCount,
+                        onResetFilters = { viewModel.resetAllFilters() },
+                        onMoveToOverview = { viewModel.moveToJeonnamOverview() },
+                        onOpenUngeocoded = { openSearchOverlay(onlyUngeocodedFilter = true) },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )
                 }
-                SmallFloatingActionButton(
-                    onClick = { viewModel.stepZoom(+1) },
-                    containerColor = inactiveFabContainer,
-                    contentColor = inactiveFabContent,
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = "확대")
-                }
-                SmallFloatingActionButton(
-                    onClick = { viewModel.stepZoom(-1) },
-                    containerColor = inactiveFabContainer,
-                    contentColor = inactiveFabContent,
-                ) {
-                    Icon(Icons.Outlined.Remove, contentDescription = "축소")
-                }
-                SmallFloatingActionButton(
-                    onClick = { requestMyLocation() },
-                    containerColor = if (hasUserLocation) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        inactiveFabContainer
-                    },
-                    contentColor = if (hasUserLocation) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        inactiveFabContent
-                    },
-                ) {
-                    if (isLocating) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (hasUserLocation) Icons.Outlined.MyLocation else Icons.Outlined.LocationSearching,
-                            contentDescription = "내 위치",
+
+                if (activePreview != null && selectedStore == null) {
+                    StorePreviewCard(
+                        store = activePreview,
+                        activeCardIssuer = cardIssuer,
+                        externalMapPreference = externalMapPref,
+                        travelMode = travelMode,
+                        onOpenDetail = { viewModel.selectStore(activePreview) },
+                        onToggleBookmark = {
+                            viewModel.toggleBookmark(activePreview.id) { nowBookmarked ->
+                                showMessage(if (nowBookmarked) "즐겨찾기에 추가했습니다." else "즐겨찾기에서 해제했습니다.")
+                            }
+                        },
+                        onNavigateError = { showMessage(it) },
+                        onDismiss = { viewModel.clearMapSelection() },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ExtendedFloatingActionButton(
+                            onClick = { showListSheet = true },
+                            icon = { Icon(Icons.AutoMirrored.Outlined.List, contentDescription = null) },
+                            text = {
+                                Text(
+                                    text = "이 지역 사용처 ${storesInBounds.size}곳 (${displayMode.badgeLabel})",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                         )
                     }
                 }
-            }
-
-            // 스낵바 호스트 (하단 버튼/프리뷰 카드 위)
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = if (previewStore != null) 184.dp else 84.dp, start = 12.dp, end = 12.dp),
-            )
-
-            // 하단 컴팩트 요약 프리뷰 카드(핀 선택 시) 또는 사용처 목록 열기 FAB
-            val activePreview = previewStore
-            if (activePreview != null && selectedStore == null) {
-                StorePreviewCard(
-                    store = activePreview,
-                    activeCardIssuer = cardIssuer,
-                    externalMapPreference = externalMapPref,
-                    travelMode = travelMode,
-                    onOpenDetail = { viewModel.selectStore(activePreview) },
-                    onToggleBookmark = {
-                        viewModel.toggleBookmark(activePreview.id) { nowBookmarked ->
-                            showMessage(if (nowBookmarked) "즐겨찾기에 추가했습니다." else "즐겨찾기에서 해제했습니다.")
-                        }
-                    },
-                    onNavigateError = { showMessage(it) },
-                    onDismiss = { viewModel.clearMapSelection() },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 14.dp),
-                )
-            } else {
-                ExtendedFloatingActionButton(
-                    onClick = { showListSheet = true },
-                    icon = { Icon(Icons.AutoMirrored.Outlined.List, contentDescription = null) },
-                    text = {
-                        Text(
-                            text = "이 지역 사용처 ${storesInBounds.size}곳 (${displayMode.badgeLabel})",
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 20.dp),
-                )
             }
         }
     }
@@ -752,8 +816,9 @@ fun MainScreen(viewModel: MainMapViewModel) {
                 viewModel.commitSearchQuery(it)
             },
             onCardIssuerChange = { viewModel.selectCardIssuer(it) },
-            onClearSigungu = { viewModel.selectSigungu(null) },
+            onOpenSigunguPicker = { showSigunguSheet = true },
             onToggleCategory = { viewModel.toggleCategory(it) },
+            onClearCategories = { viewModel.clearCategories() },
             onToggleOnlyUngeocoded = { viewModel.toggleOnlyUngeocoded() },
             onResetFilters = {
                 searchCommittedInOverlay = true
@@ -770,11 +835,13 @@ fun MainScreen(viewModel: MainMapViewModel) {
                 viewModel.commitSearchQuery(searchQuery)
                 viewModel.selectStore(store, moveCamera = store.hasLocation)
             },
+            onViewResultsOnMap = { viewSearchResultsOnMap() },
             onToggleBookmark = { viewModel.toggleBookmark(it) },
             onClose = {
                 if (!searchCommittedInOverlay) {
                     viewModel.onSearchQueryChange(searchQueryBeforeOverlay)
                 }
+                viewModel.setOnlyUngeocoded(false)
                 showSearchOverlay = false
             },
         )
@@ -1066,6 +1133,82 @@ fun MainScreen(viewModel: MainMapViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun EmptyMapAreaBanner(
+    hasActiveFilters: Boolean,
+    ungeocodedCount: Int,
+    onResetFilters: () -> Unit,
+    onMoveToOverview: () -> Unit,
+    onOpenUngeocoded: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        shadowElevation = 4.dp,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "현재 지도 영역에 조건에 맞는 사용처가 없습니다.",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (hasActiveFilters) {
+                    FilledTonalButton(
+                        onClick = onResetFilters,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("필터 초기화", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onMoveToOverview,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.Map,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("전남 전체 보기", style = MaterialTheme.typography.labelMedium)
+                }
+                if (ungeocodedCount > 0) {
+                    OutlinedButton(
+                        onClick = onOpenUngeocoded,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.LocationOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("위치 미확인 ${ungeocodedCount}곳", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun StorePreviewCard(
     store: Store,
     activeCardIssuer: CardIssuerFilter,
@@ -1078,10 +1221,19 @@ private fun StorePreviewCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var showMapChooser by remember(store.id) { mutableStateOf(false) }
     val isCardMismatch = when (activeCardIssuer) {
         CardIssuerFilter.GWANGJU_BANK -> !store.supportGwangju
         CardIssuerFilter.NH_CARD -> !store.supportNh
         CardIssuerFilter.ALL -> false
+    }
+    val actionLabel = when {
+        store.hasLocation && externalMapPreference == ExternalMapPreference.KAKAO -> "카카오맵 (${travelMode.label})"
+        store.hasLocation && externalMapPreference == ExternalMapPreference.NAVER -> "네이버 (${travelMode.label})"
+        store.hasLocation -> "길찾기 (${travelMode.label})"
+        externalMapPreference == ExternalMapPreference.KAKAO -> "카카오맵 검색"
+        externalMapPreference == ExternalMapPreference.NAVER -> "네이버 검색"
+        else -> "지도 검색"
     }
 
     ElevatedCard(
@@ -1172,34 +1324,93 @@ private fun StorePreviewCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
-                    onClick = {
-                        if (store.hasLocation) {
-                            ExternalMapIntents.openDirectionsWithPreference(
-                                context = context,
-                                store = store,
-                                preference = externalMapPreference,
-                                travelMode = travelMode,
-                                onError = onNavigateError,
-                            )
-                        } else {
-                            ExternalMapIntents.openKakaoPlaceSearch(
-                                context = context,
-                                store = store,
-                                onError = onNavigateError,
-                            )
-                        }
-                    },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Outlined.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (store.hasLocation) "길찾기 (${travelMode.label})" else "지도 검색",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Box(modifier = Modifier.weight(1f)) {
+                    Button(
+                        onClick = {
+                            if (externalMapPreference == ExternalMapPreference.BOTH) {
+                                showMapChooser = true
+                            } else if (store.hasLocation) {
+                                ExternalMapIntents.openDirectionsWithPreference(
+                                    context = context,
+                                    store = store,
+                                    preference = externalMapPreference,
+                                    travelMode = travelMode,
+                                    onError = onNavigateError,
+                                )
+                            } else if (externalMapPreference == ExternalMapPreference.NAVER) {
+                                ExternalMapIntents.openNaverPlaceSearch(
+                                    context = context,
+                                    store = store,
+                                    onError = onNavigateError,
+                                )
+                            } else {
+                                ExternalMapIntents.openKakaoPlaceSearch(
+                                    context = context,
+                                    store = store,
+                                    onError = onNavigateError,
+                                )
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = if (store.hasLocation) Icons.Outlined.Directions else Icons.Outlined.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = actionLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMapChooser,
+                        onDismissRequest = { showMapChooser = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (store.hasLocation) "카카오맵으로 길찾기" else "카카오맵에서 검색") },
+                            onClick = {
+                                showMapChooser = false
+                                if (store.hasLocation) {
+                                    ExternalMapIntents.openKakaoDirections(
+                                        context = context,
+                                        store = store,
+                                        travelMode = travelMode,
+                                        onError = onNavigateError,
+                                    )
+                                } else {
+                                    ExternalMapIntents.openKakaoPlaceSearch(
+                                        context = context,
+                                        store = store,
+                                        onError = onNavigateError,
+                                    )
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (store.hasLocation) "네이버 지도로 길찾기" else "네이버 지도에서 검색") },
+                            onClick = {
+                                showMapChooser = false
+                                if (store.hasLocation) {
+                                    ExternalMapIntents.openNaverDirections(
+                                        context = context,
+                                        store = store,
+                                        travelMode = travelMode,
+                                        onError = onNavigateError,
+                                    )
+                                } else {
+                                    ExternalMapIntents.openNaverPlaceSearch(
+                                        context = context,
+                                        store = store,
+                                        onError = onNavigateError,
+                                    )
+                                }
+                            },
+                        )
+                    }
                 }
                 OutlinedButton(
                     onClick = onOpenDetail,

@@ -21,29 +21,38 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.LocationOff
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.SearchOff
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -59,6 +68,8 @@ import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
 import com.darkkaiser.jeonnamculturemap.domain.model.Store
 import com.darkkaiser.jeonnamculturemap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamculturemap.ui.common.StoreRowItem
+import com.darkkaiser.jeonnamculturemap.ui.detail.icon
+import kotlinx.coroutines.launch
 
 @Composable
 fun SearchOverlayScreen(
@@ -74,14 +85,16 @@ fun SearchOverlayScreen(
     onQueryChange: (String) -> Unit,
     onCommitSearch: (String) -> Unit,
     onCardIssuerChange: (CardIssuerFilter) -> Unit,
-    onClearSigungu: () -> Unit,
+    onOpenSigunguPicker: () -> Unit,
     onToggleCategory: (StoreCategory) -> Unit,
+    onClearCategories: () -> Unit,
     onToggleOnlyUngeocoded: () -> Unit,
     onResetFilters: () -> Unit,
     onSelectRecent: (String) -> Unit,
     onDeleteRecent: (String) -> Unit,
     onClearRecent: () -> Unit,
     onSelectStore: (Store) -> Unit,
+    onViewResultsOnMap: () -> Unit,
     onToggleBookmark: (String) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -90,15 +103,32 @@ fun SearchOverlayScreen(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val showScrollToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
+    }
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            keyboardController?.hide()
+            focusManager.clearFocus()
+        }
+    }
+
+    LaunchedEffect(query, cardIssuer, selectedSigungu, selectedCategories, onlyUngeocoded) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0)
+        }
     }
 
     val hasActiveExtraFilters =
         selectedSigungu != null || selectedCategories.isNotEmpty() || onlyUngeocoded
     val hasAnyFilterOrQuery =
         query.isNotBlank() || cardIssuer != CardIssuerFilter.ALL || hasActiveExtraFilters
+    val hasMappedResults = remember(results) { results.any { it.hasLocation } }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -148,15 +178,28 @@ fun SearchOverlayScreen(
                 )
             }
 
-            // 1줄: 카드사 필터 + 위치 미확인 사용처 모아보기 필터
+            // 1줄: (활성 시 초기화) + 카드사 필터 + 시·군 선택 + 위치 미확인 사용처 필터
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (hasActiveExtraFilters) {
+                    AssistChip(
+                        onClick = onResetFilters,
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.RestartAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = { Text("초기화") },
+                    )
+                }
                 CardIssuerFilter.entries.forEach { issuer ->
                     FilterChip(
                         selected = cardIssuer == issuer,
@@ -164,6 +207,22 @@ fun SearchOverlayScreen(
                         label = { Text(issuer.shortLabel) },
                     )
                 }
+                FilterChip(
+                    selected = selectedSigungu != null,
+                    onClick = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                        onOpenSigunguPicker()
+                    },
+                    label = { Text(selectedSigungu ?: "전남 22개 시·군") },
+                    trailingIcon = {
+                        Icon(
+                            Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                )
                 if (ungeocodedCount > 0 || onlyUngeocoded) {
                     FilterChip(
                         selected = onlyUngeocoded,
@@ -180,76 +239,43 @@ fun SearchOverlayScreen(
                 }
             }
 
-            // 2줄: 지도에서 유지 중인 시·군 / 업종 필터 노출 및 원탭 해제
-            if (hasActiveExtraFilters) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "적용 필터",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // 2줄: 8개 업종 필터 칩
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = selectedCategories.isEmpty(),
+                    onClick = onClearCategories,
+                    label = { Text("전체 업종") },
+                )
+                StoreCategory.entries.forEach { category ->
+                    FilterChip(
+                        selected = category in selectedCategories,
+                        onClick = { onToggleCategory(category) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = category.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        },
+                        label = { Text(category.shortLabel) },
                     )
-                    if (selectedSigungu != null) {
-                        InputChip(
-                            selected = true,
-                            onClick = onClearSigungu,
-                            label = { Text(selectedSigungu) },
-                            trailingIcon = {
-                                Icon(
-                                    Icons.Outlined.Close,
-                                    contentDescription = "$selectedSigungu 필터 해제",
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                        )
-                    }
-                    selectedCategories.forEach { category ->
-                        InputChip(
-                            selected = true,
-                            onClick = { onToggleCategory(category) },
-                            label = { Text(category.shortLabel) },
-                            trailingIcon = {
-                                Icon(
-                                    Icons.Outlined.Close,
-                                    contentDescription = "${category.shortLabel} 필터 해제",
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                        )
-                    }
-                    if (onlyUngeocoded) {
-                        InputChip(
-                            selected = true,
-                            onClick = onToggleOnlyUngeocoded,
-                            label = { Text("위치 미확인만") },
-                            trailingIcon = {
-                                Icon(
-                                    Icons.Outlined.Close,
-                                    contentDescription = "위치 미확인 필터 해제",
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                        )
-                    }
-                    TextButton(onClick = onResetFilters) {
-                        Text("전체 해제")
-                    }
                 }
             }
 
             val showRecentSection = query.isBlank() && recentSearches.isNotEmpty()
 
-            // 결과 요약 헤더
+            // 결과 요약 헤더 + 지도에서 결과 보기
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -263,13 +289,32 @@ fun SearchOverlayScreen(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(vertical = 6.dp),
                 )
                 if (onlyUngeocoded) {
                     Text(
                         text = "지도 미표시 매장",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(end = 8.dp),
                     )
+                } else if (hasMappedResults && hasAnyFilterOrQuery) {
+                    TextButton(
+                        onClick = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                            onViewResultsOnMap()
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Map,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("지도에서 보기", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
 
@@ -317,12 +362,18 @@ fun SearchOverlayScreen(
                     }
                 }
             } else {
-                LazyColumn(
+                Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                    contentPadding = PaddingValues(bottom = 16.dp),
+                        .weight(1f)
+                        .fillMaxWidth(),
                 ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding(),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                    ) {
                     if (showRecentSection) {
                         item(key = "recent_header") {
                             Row(
@@ -419,6 +470,20 @@ fun SearchOverlayScreen(
                                 onToggleBookmark = { onToggleBookmark(store.id) },
                             )
                             HorizontalDivider()
+                        }
+                    }
+                }
+                    if (showScrollToTop) {
+                        SmallFloatingActionButton(
+                            onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .navigationBarsPadding()
+                                .padding(16.dp),
+                        ) {
+                            Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "맨 위로 이동")
                         }
                     }
                 }

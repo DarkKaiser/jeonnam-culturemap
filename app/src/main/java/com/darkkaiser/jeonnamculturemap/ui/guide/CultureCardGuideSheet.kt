@@ -137,6 +137,11 @@ fun CultureCardGuideSheet(
             } else {
                 MaterialTheme.colorScheme.primary
             }
+            val deadlineBadgeFg = if (deadlineInfo.isUrgent) {
+                MaterialTheme.colorScheme.onError
+            } else {
+                MaterialTheme.colorScheme.onPrimary
+            }
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = deadlineBg,
@@ -156,7 +161,7 @@ fun CultureCardGuideSheet(
                         Text(
                             text = deadlineInfo.badgeText,
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
+                            color = deadlineBadgeFg,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         )

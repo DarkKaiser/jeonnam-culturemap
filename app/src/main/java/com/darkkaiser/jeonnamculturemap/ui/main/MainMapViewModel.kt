@@ -494,6 +494,10 @@ class MainMapViewModel @Inject constructor(
         _onlyUngeocoded.value = !_onlyUngeocoded.value
     }
 
+    fun setOnlyUngeocoded(enabled: Boolean) {
+        _onlyUngeocoded.value = enabled
+    }
+
     fun resetAllFilters() {
         _searchQuery.value = ""
         _selectedCategories.value = emptySet()
