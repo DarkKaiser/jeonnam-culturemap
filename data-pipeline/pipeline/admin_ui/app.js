@@ -54,12 +54,14 @@
     logTimer: null,
     logLoadedOnce: false,
     lastLogLines: [],
+    lastLogFilesSignature: "",
     statusTimer: null,
     jobRunning: false,
     lastJobType: "",
     lastJobFailedItems: [],
     connFailureCount: 0,
     sessionExpired: false,
+    initialized: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -391,12 +393,31 @@
     $("connReloginLink").classList.add("hidden");
   }
 
+  function handleSessionExpired(message) {
+    state.sessionExpired = true;
+    clearTimeout(state.statusTimer);
+    if (state.logTimer) {
+      clearInterval(state.logTimer);
+      state.logTimer = null;
+    }
+    showConnBanner(
+      "auth",
+      message ||
+        "관리자 세션이 만료되었습니다. 새 탭에서 다시 로그인한 뒤 [연결 다시 확인]을 누르면 편집 중인 내용을 잃지 않고 이어서 저장할 수 있습니다."
+    );
+  }
+
   $("connRetryBtn").addEventListener("click", async () => {
     await withBusy($("connRetryBtn"), "확인 중...", async () => {
       const ok = await refreshStatus();
       if (ok) {
         showToast("서버 연결이 정상 복구되었습니다.", "success");
         scheduleStatusPoll();
+        if ($("logAutoFollow").checked && !state.logTimer) {
+          state.logTimer = setInterval(() => {
+            if (state.activeTab === "logs") loadLogs({ isAutoTick: true });
+          }, 3000);
+        }
       } else if (state.sessionExpired) {
         showToast("아직 로그인이 필요합니다. 새 탭에서 로그인 후 다시 확인해 주세요.", "warn");
       } else {
@@ -406,17 +427,25 @@
   });
 
   async function api(url, opts = {}) {
-    const { redirectOn401 = true, ...fetchOpts } = opts;
+    const { redirectOn401, ...fetchOpts } = opts;
+    const shouldRedirectOn401 =
+      typeof redirectOn401 === "boolean" ? redirectOn401 : !state.initialized;
     const headers = Object.assign({}, fetchOpts.headers || {});
     if (fetchOpts.method && fetchOpts.method !== "GET" && state.csrfToken) {
       headers["X-CSRF-Token"] = state.csrfToken;
     }
     const resp = await fetch(url, Object.assign({}, fetchOpts, { headers }));
     if (resp.status === 401) {
-      if (redirectOn401) {
+      if (shouldRedirectOn401) {
         window.location.href = "/login";
+      } else {
+        handleSessionExpired();
       }
-      const err = new Error("인증 만료");
+      const err = new Error(
+        shouldRedirectOn401
+          ? "인증 만료"
+          : "세션이 만료되었습니다. 상단 배너에서 새 탭 로그인 후 [연결 다시 확인]을 눌러 다시 시도해 주세요."
+      );
       err.status = 401;
       throw err;
     }
@@ -444,13 +473,10 @@
       try {
         const resp = await fetch(url);
         if (resp.status === 401) {
-          state.sessionExpired = true;
-          clearTimeout(state.statusTimer);
-          showConnBanner(
-            "auth",
-            "세션이 만료되어 다운로드할 수 없습니다. 새 탭에서 로그인한 뒤 다시 시도해 주세요."
+          handleSessionExpired(
+            "세션이 만료되어 다운로드할 수 없습니다. 새 탭에서 로그인한 뒤 [연결 다시 확인] 후 다시 시도해 주세요."
           );
-          showToast("세션이 만료되었습니다. 다시 로그인해 주세요.", "error");
+          showToast("세션이 만료되었습니다. 상단 배너에서 다시 로그인해 주세요.", "error");
           return;
         }
         if (!resp.ok) {
@@ -877,6 +903,7 @@
     syncUploadModeUI();
     restoreUrlState();
     await refreshStatus();
+    state.initialized = true;
     activateTab(state.activeTab, { skipUrlSync: true, skipDirtyCheck: true });
     scheduleStatusPoll();
   }
@@ -1033,12 +1060,7 @@
       return true;
     } catch (err) {
       if (err && err.status === 401) {
-        state.sessionExpired = true;
-        clearTimeout(state.statusTimer);
-        showConnBanner(
-          "auth",
-          "관리자 세션이 만료되었습니다. 편집 중인 내용을 복사한 뒤 새 탭에서 다시 로그인하고 [연결 다시 확인]을 눌러 주세요."
-        );
+        handleSessionExpired();
       } else {
         state.connFailureCount += 1;
         if (state.connFailureCount >= 2) {
@@ -2556,6 +2578,24 @@
     $("drCandidateList").innerHTML = "";
   }
 
+  function applyCandidateCoordMemo(candidate) {
+    const memoEl = $("drCoordMemo");
+    const curVal = memoEl.value.trim();
+    const prevAuto = memoEl.dataset.autoValue || "";
+    if (!curVal || (prevAuto && curVal === prevAuto)) {
+      const nextMemo = `카카오 후보 적용 (${candidate.placeName || candidate.address})`;
+      memoEl.value = nextMemo;
+      memoEl.dataset.autoValue = nextMemo;
+    }
+  }
+
+  $("drCoordMemo").addEventListener("input", () => {
+    const memoEl = $("drCoordMemo");
+    if (memoEl.dataset.autoValue && memoEl.value.trim() !== memoEl.dataset.autoValue) {
+      delete memoEl.dataset.autoValue;
+    }
+  });
+
   async function searchDrawerCandidates() {
     if (!state.currentStore) return;
     const query = $("drCandidateQuery").value.trim();
@@ -2632,9 +2672,7 @@
             if (!c) return;
             $("drLat").value = String(c.latitude);
             $("drLng").value = String(c.longitude);
-            if (!$("drCoordMemo").value.trim()) {
-              $("drCoordMemo").value = `카카오 후보 적용 (${c.placeName || c.address})`;
-            }
+            applyCandidateCoordMemo(c);
             updateDrawerDirtyUI();
             showToast(`후보 좌표가 입력되었습니다 (${c.latitude}, ${c.longitude}).`, "info");
           });
@@ -2646,9 +2684,7 @@
             $("drLat").value = String(c.latitude);
             $("drLng").value = String(c.longitude);
             if (c.address) $("drAddress").value = c.address;
-            if (!$("drCoordMemo").value.trim()) {
-              $("drCoordMemo").value = `카카오 후보 적용 (${c.placeName || c.address})`;
-            }
+            applyCandidateCoordMemo(c);
             updateDrawerDirtyUI();
             showToast("후보 좌표와 주소가 입력되었습니다. [변경 전체 저장]으로 한 번에 저장하세요.", "info");
           });
@@ -2747,6 +2783,7 @@
       $("drLat").value = s.latitude != null ? s.latitude : "";
       $("drLng").value = s.longitude != null ? s.longitude : "";
       $("drCoordMemo").value = s.manualCoordMemo || "";
+      delete $("drCoordMemo").dataset.autoValue;
       state.drawerInitialCoord = getDrawerCoordSnapshot();
     }
 
@@ -3646,14 +3683,23 @@
 
       const sel = $("logFileSelect");
       const prevVal = sel.value;
-      sel.innerHTML = "";
-      data.files.forEach((f) => {
-        const opt = document.createElement("option");
-        opt.value = f.name;
-        opt.textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
-        if (f.name === (prevVal || data.selectedFile)) opt.selected = true;
-        sel.appendChild(opt);
-      });
+      const filesList = Array.isArray(data.files) ? data.files : [];
+      const filesSig = filesList.map((f) => `${f.name}:${f.size}`).join("|");
+      const isSelectingFile = document.activeElement === sel;
+      if (
+        !isSelectingFile &&
+        (filesSig !== state.lastLogFilesSignature || sel.options.length !== filesList.length)
+      ) {
+        sel.innerHTML = "";
+        filesList.forEach((f) => {
+          const opt = document.createElement("option");
+          opt.value = f.name;
+          opt.textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
+          if (f.name === (prevVal || data.selectedFile)) opt.selected = true;
+          sel.appendChild(opt);
+        });
+        state.lastLogFilesSignature = filesSig;
+      }
       const lines = data.lines || [];
       const totalMatched = Number(data.totalMatched ?? lines.length);
       state.lastLogLines = lines;
