@@ -37,7 +37,7 @@ from pipeline.categories import (
     JEONNAM_COUNTY_SIGUNGU,
 )
 from pipeline.excel_importer import parse_spreadsheet_bytes
-from pipeline.geocoder import StoreGeocoder
+from pipeline.geocoder import FAIL_REASON_LABELS, StoreGeocoder
 from pipeline.merger import (
     ImportOptions,
     MERGE_MODE_UPSERT,
@@ -384,6 +384,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
         def _worker() -> None:
             succeeded = 0
             failed = 0
+            failed_items: list[dict[str, str]] = []
             try:
                 for idx, sid in enumerate(unique_ids, start=1):
                     item = self.db.get_store(sid)
@@ -405,6 +406,29 @@ class AdminHTTPServer(ThreadingHTTPServer):
                             succeeded += 1
                         else:
                             failed += 1
+                            rc = res.fail_reason_code or "no_result"
+                            failed_items.append(
+                                {
+                                    "storeId": sid,
+                                    "name": item["name"],
+                                    "sigungu": item["sigungu"],
+                                    "reasonCode": rc,
+                                    "reasonLabel": FAIL_REASON_LABELS.get(rc, rc),
+                                    "detail": res.fail_reason_detail or "",
+                                }
+                            )
+                    else:
+                        failed += 1
+                        failed_items.append(
+                            {
+                                "storeId": sid,
+                                "name": sid,
+                                "sigungu": "",
+                                "reasonCode": "not_found",
+                                "reasonLabel": "매장 없음",
+                                "detail": "삭제되었거나 존재하지 않는 매장입니다.",
+                            }
+                        )
                     with self._job_lock:
                         self.job_state.processed = idx
                 with self._job_lock:
@@ -415,6 +439,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
                         "total": len(unique_ids),
                         "succeeded": succeeded,
                         "failed": failed,
+                        "failedItems": failed_items,
                     }
             except Exception as exc:
                 logger.exception("일괄 재지오코딩 실패: %s", exc)
@@ -693,6 +718,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 status=qs.get("status", ["active"])[0],
                 geocode_status=qs.get("geocodeStatus", [""])[0],
                 manual_locked=qs.get("manualLocked", [""])[0],
+                sort_by=qs.get("sortBy", [""])[0],
+                sort_dir=qs.get("sortDir", [""])[0],
                 page=int(qs.get("page", ["1"])[0] or 1),
                 page_size=int(qs.get("pageSize", ["50"])[0] or 50),
             )
@@ -887,6 +914,34 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
             self._send_json(HTTPStatus.OK, pub)
+            return
+
+        if path == "/api/stores/bulk":
+            if not self._require_auth(check_csrf=True):
+                return
+            body = self._read_json()
+            if body is None:
+                return
+            ids = body.get("storeIds") or []
+            if not isinstance(ids, list):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_store_ids", "message": "storeIds는 배열이어야 합니다."},
+                )
+                return
+            try:
+                res = self.server.db.bulk_update_stores(
+                    [str(x) for x in ids],
+                    action=str(body.get("action") or ""),
+                    value=body.get("value"),
+                )
+            except ValueError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_input", "message": str(exc)},
+                )
+                return
+            self._send_json(HTTPStatus.OK, res)
             return
 
         if path == "/api/stores":

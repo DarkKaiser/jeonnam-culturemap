@@ -1,6 +1,23 @@
 (function () {
   const MAX_BATCH_REGEOCODE = 50;
   const VALID_TABS = new Set(["upload", "stores", "failures", "policy", "logs"]);
+  const ACTION_BADGES = {
+    add: ["신규", "badge-success"],
+    restore: ["복구", "badge-success"],
+    merge_card: ["카드병합", "badge-info"],
+    update: ["수정", "badge-info"],
+    card_strip: ["카드해제", "badge-warn"],
+    remove: ["삭제", "badge-danger"],
+  };
+  const CARD_SCOPE_LABELS = {
+    BOTH: "공통(광주·농협)",
+    GWANGJU_BANK: "광주은행",
+    NH_CARD: "농협카드",
+  };
+  const MERGE_MODE_LABELS = {
+    upsert: "누적 병합",
+    scoped_sync: "범위 동기화",
+  };
 
   const state = {
     csrfToken: "",
@@ -10,29 +27,48 @@
     previewToken: "",
     previewData: null,
     previewStale: false,
+    previewFilterMode: "all",
     runsPage: 1,
     runsTotalPages: 1,
+    runChangesRunId: null,
+    runChangesPage: 1,
+    runChangesTotalPages: 1,
+    runChangesType: "",
     storesPage: 1,
     storesTotalPages: 1,
+    storesSortBy: "",
+    storesSortDir: "",
     failuresPage: 1,
     failuresTotalPages: 1,
     failureReasonFilter: "",
     currentStore: null,
     currentListIds: [],
-    drawerInitialSnapshot: "",
+    drawerInitialBasic: "",
+    drawerInitialCoord: "",
+    policyInitialSnapshot: "",
+    policyLoaded: false,
     logTimer: null,
+    logLoadedOnce: false,
+    statusTimer: null,
+    jobRunning: false,
     lastJobType: "",
+    lastJobFailedItems: [],
   };
 
   const $ = (id) => document.getElementById(id);
 
-  function showToast(msg) {
+  function showToast(msg, variant = "info") {
     const el = $("toast");
     el.textContent = msg;
-    el.classList.remove("hidden");
+    el.className = `toast toast-${variant}`;
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.add("hidden"), 3500);
+    const duration = variant === "error" ? 6000 : 3500;
+    el._t = setTimeout(() => el.classList.add("hidden"), duration);
   }
+
+  $("toast").addEventListener("click", () => {
+    $("toast").classList.add("hidden");
+  });
 
   function esc(str) {
     return String(str ?? "")
@@ -40,6 +76,23 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function formatCardLabel(cardTypes, cardLabel) {
+    if (cardLabel) return cardLabel;
+    const set = new Set(cardTypes || []);
+    const hasGj = set.has("GWANGJU_BANK");
+    const hasNh = set.has("NH_CARD");
+    if (hasGj && hasNh) return "공통(광주·농협)";
+    if (hasGj) return "광주은행";
+    if (hasNh) return "농협카드";
+    return "-";
+  }
+
+  function formatShortDate(isoStr) {
+    if (!isoStr) return "";
+    const s = String(isoStr);
+    return s.length >= 16 ? `${s.slice(5, 10)} ${s.slice(11, 16)}` : s;
   }
 
   async function withBusy(btn, busyText, fn) {
@@ -58,13 +111,14 @@
         btn.textContent = prevText;
       }
       btn.disabled = prevDisabled;
+      syncJobLockUI();
     }
   }
 
   async function copyToClipboard(text, label) {
     const value = String(text || "").trim();
     if (!value) {
-      showToast(`복사할 ${label} 값이 없습니다.`);
+      showToast(`복사할 ${label} 값이 없습니다.`, "warn");
       return;
     }
     try {
@@ -80,21 +134,78 @@
         document.execCommand("copy");
         document.body.removeChild(ta);
       }
-      showToast(`${label} 복사됨: ${value}`);
+      showToast(`${label} 복사됨: ${value}`, "success");
     } catch (_) {
-      showToast(`${label} 복사에 실패했습니다.`);
+      showToast(`${label} 복사에 실패했습니다.`, "error");
     }
   }
 
-  function showJobResultBanner(message, variant) {
+  function showJobResultBanner(message, variant, failedItems = []) {
     const banner = $("jobResultBanner");
     banner.className = `job-result-banner alert ${variant || "alert-info"}`;
     $("jobResultText").textContent = message;
+    state.lastJobFailedItems = Array.isArray(failedItems) ? failedItems : [];
+
+    const hasFailList = state.lastJobFailedItems.length > 0;
+    const toggleBtn = $("toggleJobFailBtn");
+    const retryBtn = $("retryJobFailBtn");
+    const listWrap = $("jobFailListWrap");
+    toggleBtn.classList.toggle("hidden", !hasFailList);
+    retryBtn.classList.toggle("hidden", !hasFailList);
+    listWrap.classList.add("hidden");
+
+    if (hasFailList) {
+      toggleBtn.textContent = `실패 ${state.lastJobFailedItems.length}건 보기`;
+      retryBtn.textContent = `실패 ${state.lastJobFailedItems.length}건 재시도`;
+      const failIds = state.lastJobFailedItems.map((it) => it.storeId).filter(Boolean);
+      $("jobFailListBody").innerHTML = state.lastJobFailedItems
+        .map((it) => `<tr class="clickable" data-store-id="${esc(it.storeId)}">
+          <td>${esc(it.sigungu || "-")}</td>
+          <td><strong>${esc(it.name || it.storeId)}</strong></td>
+          <td><span class="badge badge-danger">${esc(it.reasonLabel || it.reasonCode || "실패")}</span></td>
+          <td class="muted cell-ellipsis" title="${esc(it.detail)}">${esc(it.detail || "-")}</td>
+        </tr>`)
+        .join("");
+      $("jobFailListBody").querySelectorAll("tr[data-store-id]").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          if (tr.dataset.storeId) openStoreDrawer(tr.dataset.storeId, failIds);
+        });
+      });
+    }
     banner.classList.remove("hidden");
+    syncJobLockUI();
   }
 
   $("closeJobResultBtn").addEventListener("click", () => {
     $("jobResultBanner").classList.add("hidden");
+    $("jobFailListWrap").classList.add("hidden");
+  });
+
+  $("toggleJobFailBtn").addEventListener("click", () => {
+    const wrap = $("jobFailListWrap");
+    const nextHidden = !wrap.classList.contains("hidden");
+    wrap.classList.toggle("hidden", nextHidden);
+    $("toggleJobFailBtn").textContent = nextHidden
+      ? `실패 ${state.lastJobFailedItems.length}건 보기`
+      : "실패 목록 접기";
+  });
+
+  $("retryJobFailBtn").addEventListener("click", async () => {
+    const ids = state.lastJobFailedItems.map((it) => it.storeId).filter(Boolean);
+    if (!ids.length) return;
+    await withBusy($("retryJobFailBtn"), "요청 중...", async () => {
+      try {
+        await api("/api/geocode-failures/retry", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ storeIds: ids }),
+        });
+        showToast(`실패 ${Math.min(ids.length, MAX_BATCH_REGEOCODE)}건 재지오코딩을 시작했습니다.`, "info");
+        await refreshStatus();
+      } catch (e) {
+        showToast(e.message, "error");
+      }
+    });
   });
 
   async function api(url, opts = {}) {
@@ -114,6 +225,48 @@
     return data;
   }
 
+  // ---------------- 백그라운드 작업 충돌 버튼 잠금 ----------------
+  function syncJobLockUI() {
+    const lockedReason = "백그라운드 반영/지오코딩 작업이 끝난 뒤 실행할 수 있습니다.";
+
+    const publishBtn = $("publishBtn");
+    if (publishBtn && publishBtn.dataset.busy !== "1") {
+      publishBtn.disabled = state.jobRunning;
+      publishBtn.title = state.jobRunning ? lockedReason : "";
+    }
+
+    const quickPubBtn = $("policyQuickPublishBtn");
+    if (quickPubBtn && quickPubBtn.dataset.busy !== "1") {
+      quickPubBtn.disabled = state.jobRunning;
+      quickPubBtn.title = state.jobRunning ? lockedReason : "";
+    }
+
+    const commitBtn = $("commitUploadBtn");
+    if (commitBtn && commitBtn.dataset.busy !== "1") {
+      commitBtn.disabled = state.previewStale || state.jobRunning;
+      if (state.jobRunning) {
+        commitBtn.title = lockedReason;
+      } else if (state.previewStale) {
+        commitBtn.title = "옵션 또는 컬럼 매핑이 변경되었습니다. 먼저 [매핑/옵션 재계산]을 실행하세요.";
+      } else {
+        commitBtn.title = "";
+      }
+    }
+
+    const batchBtn = $("batchRegeocodeBtn");
+    if (batchBtn && batchBtn.dataset.busy !== "1") {
+      const checkedCount = document.querySelectorAll(".fl-chk:checked").length;
+      batchBtn.disabled = checkedCount === 0 || state.jobRunning;
+      batchBtn.title = state.jobRunning ? lockedReason : "";
+    }
+
+    const retryFailBtn = $("retryJobFailBtn");
+    if (retryFailBtn && retryFailBtn.dataset.busy !== "1") {
+      retryFailBtn.disabled = state.jobRunning;
+      retryFailBtn.title = state.jobRunning ? lockedReason : "";
+    }
+  }
+
   // ---------------- URL 상태 동기화 ----------------
   function syncUrlState() {
     const p = new URLSearchParams();
@@ -129,6 +282,8 @@
       if ($("stStatus").value && $("stStatus").value !== "active") p.set("status", $("stStatus").value);
       if ($("stGeocode").value) p.set("geocodeStatus", $("stGeocode").value);
       if ($("stManualLocked").value) p.set("manualLocked", $("stManualLocked").value);
+      if (state.storesSortBy) p.set("sortBy", state.storesSortBy);
+      if (state.storesSortDir) p.set("sortDir", state.storesSortDir);
       if (state.storesPage > 1) p.set("page", String(state.storesPage));
       if ($("stPageSize").value !== "50") p.set("pageSize", $("stPageSize").value);
     }
@@ -157,7 +312,15 @@
     if (p.has("cardType")) $("stCardType").value = p.get("cardType") || "";
     if (p.has("status")) $("stStatus").value = p.get("status") || "active";
     if (p.has("geocodeStatus")) $("stGeocode").value = p.get("geocodeStatus") || "";
-    if (p.has("manualLocked")) $("stManualLocked").value = p.get("manualLocked") || "";
+    if (p.has("manualLocked")) {
+      const rawMl = (p.get("manualLocked") || "").trim().toLowerCase();
+      if (rawMl === "1" || rawMl === "true") $("stManualLocked").value = "true";
+      else if (rawMl === "0" || rawMl === "false") $("stManualLocked").value = "false";
+      else $("stManualLocked").value = "";
+    }
+    if (p.has("sortBy")) state.storesSortBy = p.get("sortBy") || "";
+    if (p.has("sortDir")) state.storesSortDir = p.get("sortDir") || "";
+
     const stPage = Number(p.get("page") || 1);
     if (Number.isInteger(stPage) && stPage >= 1) state.storesPage = stPage;
     if (p.has("pageSize") && ["30", "50", "100"].includes(p.get("pageSize"))) {
@@ -171,8 +334,13 @@
     if (Number.isInteger(flPage) && flPage >= 1) state.failuresPage = flPage;
   }
 
-  function activateTab(tab, { skipUrlSync = false } = {}) {
+  function activateTab(tab, { skipUrlSync = false, skipDirtyCheck = false } = {}) {
     if (!VALID_TABS.has(tab)) return;
+    if (!skipDirtyCheck && state.activeTab === "policy" && tab !== "policy" && isPolicyDirty()) {
+      if (!confirm("정책·공지 설정에 저장하지 않은 변경 사항이 있습니다. 이동하시겠습니까?")) {
+        return;
+      }
+    }
     state.activeTab = tab;
     document.querySelectorAll("#mainTabs .tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${tab}`));
@@ -201,24 +369,32 @@
     withBusy($("notifyTestBtn"), "전송 중...", async () => {
       try {
         const res = await api("/api/notify/test", { method: "POST" });
-        showToast(res.message);
-      } catch (e) { showToast(e.message); }
+        showToast(res.message, res.sent ? "success" : "warn");
+      } catch (e) { showToast(e.message, "error"); }
     })
   );
 
-  $("publishBtn").addEventListener("click", async () => {
+  async function executePublishBundle(triggerBtn) {
+    if (state.jobRunning) {
+      showToast("백그라운드 반영/지오코딩 작업이 끝난 뒤 배포해 주세요.", "warn");
+      return;
+    }
     if (!confirm("현재 등록된 사용처와 정책 설정으로 앱 번들(stores.json.gz / manifest.json)을 배포하시겠습니까?")) return;
-    await withBusy($("publishBtn"), "배포 중...", async () => {
+    await withBusy(triggerBtn, "배포 중...", async () => {
       try {
         const res = await api("/api/publish", { method: "POST" });
-        showToast(`배포 완료: ${res.manifest.version} (${res.manifest.totalCount}곳)`);
+        showToast(`배포 완료: ${res.manifest.version} (${res.manifest.totalCount.toLocaleString()}곳)`, "success");
+        $("policyPublishAlert").classList.add("hidden");
         await refreshStatus();
         if (state.activeTab === "upload") await loadRuns();
       } catch (e) {
-        showToast(`배포 실패: ${e.message}`);
+        showToast(`배포 실패: ${e.message}`, "error");
       }
     });
-  });
+  }
+
+  $("publishBtn").addEventListener("click", () => executePublishBundle($("publishBtn")));
+  $("policyQuickPublishBtn").addEventListener("click", () => executePublishBundle($("policyQuickPublishBtn")));
 
   // KPI 카드 드릴다운
   function openStoresWithFilters(overrides) {
@@ -252,11 +428,66 @@
     state.runsPage = 1;
     activateTab("upload");
   });
-  bindClickableCard($("kpiCardProtected"), () => openStoresWithFilters({ stStatus: "active", stManualLocked: "1" }));
+  bindClickableCard($("kpiCardProtected"), () => openStoresWithFilters({ stStatus: "active", stManualLocked: "true" }));
   $("kpiDeletedSub").addEventListener("click", (e) => {
     e.stopPropagation();
     openStoresWithFilters({ stStatus: "deleted" });
   });
+
+  // 지역·업종 현황 요약 패널 토글
+  function setDistExpanded(expanded) {
+    $("distBody").classList.toggle("hidden", !expanded);
+    $("distToggleBtn").setAttribute("aria-expanded", String(expanded));
+    $("distToggleBtn").textContent = expanded ? "현황 접기" : "현황 펼치기";
+    localStorage.setItem("culturemap_admin_dist_open", expanded ? "1" : "0");
+  }
+  $("distToggleBtn").addEventListener("click", () => {
+    const isHidden = $("distBody").classList.contains("hidden");
+    setDistExpanded(isHidden);
+  });
+  if (localStorage.getItem("culturemap_admin_dist_open") === "1") {
+    setDistExpanded(true);
+  }
+
+  function renderDistributionPanel(stats) {
+    const sgMap = new Map((stats.sigunguCounts || []).map((x) => [x.sigungu, x.count]));
+    const allSg = state.meta.sigunguList || [];
+    let zeroCount = 0;
+    const sgHtml = allSg.map((sg) => {
+      const cnt = sgMap.get(sg) || 0;
+      if (cnt === 0) zeroCount++;
+      const cls = cnt === 0 ? "dist-chip dist-chip-zero" : "dist-chip";
+      return `<button type="button" class="${cls}" data-dist-sg="${esc(sg)}" title="${esc(sg)} 사용처 목록 보기">
+        <span>${esc(sg)}</span><span class="dist-chip-count">${cnt.toLocaleString()}</span>
+      </button>`;
+    }).join("");
+    $("distSigunguGrid").innerHTML = sgHtml;
+    $("distSigunguGrid").querySelectorAll("button[data-dist-sg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openStoresWithFilters({ stStatus: "active", stSigungu: btn.dataset.distSg });
+      });
+    });
+
+    const catMap = new Map((stats.categoryCounts || []).map((x) => [x.category, x.count]));
+    const catHtml = (state.meta.categories || []).map((c) => {
+      const cnt = catMap.get(c.code) || 0;
+      return `<button type="button" class="dist-chip" data-dist-cat="${esc(c.code)}" title="${esc(c.displayName)} 사용처 목록 보기">
+        <span>${esc(c.displayName)}</span><span class="dist-chip-count">${cnt.toLocaleString()}</span>
+      </button>`;
+    }).join("");
+    $("distCategoryGrid").innerHTML = catHtml;
+    $("distCategoryGrid").querySelectorAll("button[data-dist-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openStoresWithFilters({ stStatus: "active", stCategory: btn.dataset.distCat });
+      });
+    });
+
+    const registeredSg = allSg.length - zeroCount;
+    const otherCnt = catMap.get("OTHER") || 0;
+    $("distSummaryText").textContent = zeroCount > 0
+      ? `22개 시·군 중 ${registeredSg}곳 등록 · 미등록 ${zeroCount}곳 · 기타 업종 ${otherCnt.toLocaleString()}곳`
+      : `22개 시·군 모두 등록됨 · 기타 업종 ${otherCnt.toLocaleString()}곳`;
+  }
 
   // 탭 전환
   document.querySelectorAll("#mainTabs .tab-btn").forEach((btn) => {
@@ -264,16 +495,26 @@
   });
 
   // ---------------- 초기화 및 상태 폴링 ----------------
+  function scheduleStatusPoll() {
+    clearTimeout(state.statusTimer);
+    const delay = state.jobRunning ? 1500 : 5000;
+    state.statusTimer = setTimeout(async () => {
+      await refreshStatus();
+      scheduleStatusPoll();
+    }, delay);
+  }
+
   async function init() {
     const me = await api("/api/me");
     state.csrfToken = me.csrfToken;
     state.username = me.username;
     state.meta = await api("/api/meta");
     populateMetaSelects();
+    syncUploadModeUI();
     restoreUrlState();
     await refreshStatus();
-    activateTab(state.activeTab, { skipUrlSync: true });
-    setInterval(refreshStatus, 5000);
+    activateTab(state.activeTab, { skipUrlSync: true, skipDirtyCheck: true });
+    scheduleStatusPoll();
   }
 
   function updateSelectedSigunguCount() {
@@ -314,7 +555,7 @@
     });
     updateSelectedSigunguCount();
 
-    const catIds = ["stCategory", "drCategory", "addCategory"];
+    const catIds = ["stCategory", "drCategory", "addCategory", "stBulkCategorySelect"];
     catIds.forEach((id) => {
       const el = $(id);
       if (!el) return;
@@ -369,8 +610,17 @@
       const badge = $("pendingBadge");
       badge.textContent = `미배포 변경 ${st.pendingChangesCount}건`;
       badge.className = st.pendingChangesCount > 0 ? "badge badge-warn" : "badge badge-success";
+      if (st.pendingChangesCount === 0) {
+        $("policyPublishAlert").classList.add("hidden");
+      }
+
+      renderDistributionPanel(st);
 
       const banner = $("jobBanner");
+      const wasRunning = state.jobRunning;
+      state.jobRunning = Boolean(job.running);
+      syncJobLockUI();
+
       if (job.running) {
         state.lastJobType = job.jobType || state.lastJobType;
         banner.classList.remove("hidden");
@@ -378,19 +628,19 @@
         $("jobProgressText").textContent = `${job.processed} / ${job.total} (${job.percent}%)`;
         $("jobProgressFill").style.width = `${job.percent}%`;
       } else {
-        const wasRunning = !banner.classList.contains("hidden");
         banner.classList.add("hidden");
         if (wasRunning) {
           if (job.lastError) {
             const msg = `작업 오류: ${job.lastError}`;
-            showToast(msg);
-            showJobResultBanner(msg, "alert-error");
+            showToast(msg, "error");
+            showJobResultBanner(msg, "alert-error", []);
           } else if (job.lastResult) {
             const summary = formatJobCompletionMessage(job);
+            const failedItems = Array.isArray(job.lastResult.failedItems) ? job.lastResult.failedItems : [];
             const hasFailures =
               (job.lastResult.failed ?? 0) > 0 || (job.lastResult.geocodeFailedInRun ?? 0) > 0;
-            showToast(summary);
-            showJobResultBanner(summary, hasFailures ? "alert-warn" : "alert-info");
+            showToast(summary, hasFailures ? "warn" : "success");
+            showJobResultBanner(summary, hasFailures ? "alert-warn" : "alert-info", failedItems);
           }
           if (state.activeTab === "upload") loadRuns();
           if (state.activeTab === "stores") loadStores();
@@ -401,14 +651,33 @@
   }
 
   // ---------------- 탭 1: 엑셀 업로드 & 미리보기 ----------------
+  function syncUploadModeUI() {
+    const isSync = $("upMergeMode").value === "scoped_sync";
+    $("upSigunguScope").disabled = !isSync;
+    $("upSigunguScopeHint").classList.toggle("hidden", isSync);
+    $("upScopedSyncWarn").classList.toggle("hidden", !isSync);
+    $("upSelectedSigunguWrap").classList.toggle(
+      "hidden",
+      !(isSync && $("upSigunguScope").value === "SELECTED_SIGUNGU")
+    );
+  }
+
+  function validateUploadOptions() {
+    const isSync = $("upMergeMode").value === "scoped_sync";
+    if (isSync && $("upSigunguScope").value === "SELECTED_SIGUNGU") {
+      const cnt = document.querySelectorAll("#upSelectedSigunguGrid input:checked").length;
+      if (cnt === 0) {
+        showToast("특정 시·군 직접 선택 모드에서는 동기화할 시·군을 1개 이상 선택해 주세요.", "warn");
+        return false;
+      }
+    }
+    return true;
+  }
+
   function markPreviewStale(isStale) {
     state.previewStale = Boolean(isStale);
     $("previewStaleAlert").classList.toggle("hidden", !state.previewStale);
-    const commitBtn = $("commitUploadBtn");
-    commitBtn.disabled = state.previewStale;
-    commitBtn.title = state.previewStale
-      ? "옵션 또는 컬럼 매핑이 변경되었습니다. 먼저 [매핑/옵션 재계산]을 실행하세요."
-      : "";
+    syncJobLockUI();
   }
 
   function markPreviewStaleIfOpen() {
@@ -417,12 +686,16 @@
     }
   }
 
+  $("upMergeMode").addEventListener("change", () => {
+    syncUploadModeUI();
+    markPreviewStaleIfOpen();
+  });
   $("upSigunguScope").addEventListener("change", () => {
-    $("upSelectedSigunguWrap").classList.toggle("hidden", $("upSigunguScope").value !== "SELECTED_SIGUNGU");
+    syncUploadModeUI();
     markPreviewStaleIfOpen();
   });
 
-  ["upCardScope", "upMergeMode", "upDefaultSigungu", "upExcludeOutside"].forEach((id) => {
+  ["upCardScope", "upDefaultSigungu", "upExcludeOutside"].forEach((id) => {
     $(id).addEventListener("change", markPreviewStaleIfOpen);
   });
   $("upSourceNote").addEventListener("input", markPreviewStaleIfOpen);
@@ -456,13 +729,15 @@
   });
 
   function gatherUploadOptions() {
-    const selectedSigungu = $("upSigunguScope").value === "SELECTED_SIGUNGU"
+    const isSync = $("upMergeMode").value === "scoped_sync";
+    const sigunguScope = isSync ? $("upSigunguScope").value : "FILE_SIGUNGU";
+    const selectedSigungu = isSync && sigunguScope === "SELECTED_SIGUNGU"
       ? Array.from(document.querySelectorAll("#upSelectedSigunguGrid input:checked")).map((c) => c.value)
       : [];
     return {
       cardScope: $("upCardScope").value,
       mergeMode: $("upMergeMode").value,
-      sigunguScope: $("upSigunguScope").value,
+      sigunguScope,
       selectedSigungu,
       defaultSigungu: $("upDefaultSigungu").value,
       excludeOutsideJeonnam: $("upExcludeOutside").checked,
@@ -471,6 +746,7 @@
   }
 
   async function handleFileUpload(file) {
+    if (!validateUploadOptions()) return;
     $("selectedFileLabel").textContent = `분석 중: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
     const fd = new FormData();
     fd.append("file", file);
@@ -478,14 +754,76 @@
     Object.entries(opts).forEach(([k, v]) => fd.append(k, Array.isArray(v) ? v.join(",") : String(v)));
     try {
       const data = await api("/api/uploads/preview", { method: "POST", body: fd });
+      state.previewFilterMode = "all";
       renderPreview(data);
       $("selectedFileLabel").textContent = `선택된 파일: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
-      showToast("미리보기 계산이 완료되었습니다.");
+      showToast("미리보기 계산이 완료되었습니다.", "success");
     } catch (e) {
       $("selectedFileLabel").textContent = `오류: ${e.message}`;
-      showToast(e.message);
+      showToast(e.message, "error");
     }
   }
+
+  function renderPreviewSampleTable() {
+    const p = state.previewData?.plan;
+    const tbody = $("previewSampleBody");
+    if (!p) return;
+
+    const allSamples = p.sampleChanges || [];
+    const destSamples = p.destructiveSamples || [];
+    const showingDest = state.previewFilterMode === "destructive" && destSamples.length > 0;
+    const rows = showingDest ? destSamples : allSamples;
+    const totalChanges = p.totalChangeCount ?? allSamples.length;
+    const destTotal = (p.removedCount || 0) + (p.cardStrippedCount || 0);
+
+    $("prevFilterAllBtn").classList.toggle("btn-primary", !showingDest);
+    const destBtn = $("prevFilterDestructiveBtn");
+    destBtn.classList.toggle("hidden", destSamples.length === 0);
+    destBtn.classList.toggle("btn-primary", showingDest);
+    if (destSamples.length > 0) {
+      destBtn.textContent = `삭제·카드해제 예정만 (${destTotal.toLocaleString()}건)`;
+    }
+
+    if (showingDest) {
+      $("prevSampleMeta").textContent = `삭제·카드해제 예정 ${destTotal.toLocaleString()}건 중 상위 ${rows.length}건 표시`;
+    } else if (totalChanges > rows.length) {
+      $("prevSampleMeta").textContent = destTotal > 0
+        ? `전체 변동 ${totalChanges.toLocaleString()}건 중 상위 ${rows.length}건 샘플 표시 (삭제·카드해제 우선 포함)`
+        : `전체 변동 ${totalChanges.toLocaleString()}건 중 상위 ${rows.length}건 샘플 표시`;
+    } else {
+      $("prevSampleMeta").textContent = `전체 변동 예정 ${totalChanges.toLocaleString()}건`;
+    }
+
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;">변동 예정 항목이 없습니다.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = rows
+      .map((c) => {
+        const [t, cls] = ACTION_BADGES[c.action] || [c.action, "badge-neutral"];
+        const cardText = formatCardLabel(c.cardTypes, c.cardLabel);
+        return `<tr>
+          <td><span class="badge ${cls}">${esc(t)}</span></td>
+          <td>${esc(c.sigungu)}</td>
+          <td><strong>${esc(c.name)}</strong></td>
+          <td>${esc(c.categoryName)} <span class="muted">(${esc(c.rawCategory || "-")})</span></td>
+          <td class="cell-ellipsis" title="${esc(c.address)}">${esc(c.address)}</td>
+          <td><span class="badge badge-info">${esc(cardText)}</span></td>
+          <td class="muted cell-ellipsis" title="${esc(c.detail)}">${esc(c.detail)}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  $("prevFilterAllBtn").addEventListener("click", () => {
+    state.previewFilterMode = "all";
+    renderPreviewSampleTable();
+  });
+  $("prevFilterDestructiveBtn").addEventListener("click", () => {
+    state.previewFilterMode = "destructive";
+    renderPreviewSampleTable();
+  });
 
   function renderPreview(data) {
     state.previewToken = data.previewToken;
@@ -556,37 +894,25 @@
       .map(([lbl, val]) => `<div class="kpi-card"><div class="kpi-label">${esc(lbl)}</div><div class="kpi-value">${Number(val).toLocaleString()}</div></div>`)
       .join("");
 
-    const actLabels = {
-      add: ["신규", "badge-success"],
-      restore: ["복구", "badge-success"],
-      merge_card: ["카드병합", "badge-info"],
-      update: ["수정", "badge-info"],
-      card_strip: ["카드해제", "badge-warn"],
-      remove: ["삭제", "badge-danger"],
-    };
-    const tbody = $("previewSampleBody");
-    if (!p.sampleChanges.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;">변동 예정 항목이 없습니다.</td></tr>`;
+    const targetSg = p.targetSigungu || [];
+    const targetBar = $("prevTargetSigunguBar");
+    if (targetSg.length > 0) {
+      const isSync = $("upMergeMode").value === "scoped_sync";
+      targetBar.className = `alert ${isSync ? "alert-warn" : "alert-info"}`;
+      targetBar.innerHTML = isSync
+        ? `<strong>동기화 적용 대상 시·군 (${targetSg.length}곳):</strong> ${esc(targetSg.join(", "))}`
+        : `<strong>파일 포함 시·군 (${targetSg.length}곳):</strong> ${esc(targetSg.join(", "))}`;
+      targetBar.classList.remove("hidden");
     } else {
-      tbody.innerHTML = p.sampleChanges
-        .map((c) => {
-          const [t, cls] = actLabels[c.action] || [c.action, "badge-neutral"];
-          return `<tr>
-            <td><span class="badge ${cls}">${esc(t)}</span></td>
-            <td>${esc(c.sigungu)}</td>
-            <td><strong>${esc(c.name)}</strong></td>
-            <td>${esc(c.categoryName)} <span class="muted">(${esc(c.rawCategory || "-")})</span></td>
-            <td class="cell-ellipsis" title="${esc(c.address)}">${esc(c.address)}</td>
-            <td>${esc((c.cardTypes || []).join(", "))}</td>
-            <td class="muted cell-ellipsis" title="${esc(c.detail)}">${esc(c.detail)}</td>
-          </tr>`;
-        })
-        .join("");
+      targetBar.classList.add("hidden");
     }
+
+    renderPreviewSampleTable();
     markPreviewStale(false);
   }
 
-  $("recalcPreviewBtn").addEventListener("click", () =>
+  $("recalcPreviewBtn").addEventListener("click", () => {
+    if (!validateUploadOptions()) return;
     withBusy($("recalcPreviewBtn"), "재계산 중...", async () => {
       if (!state.previewToken) return;
       const colMap = {};
@@ -605,11 +931,12 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
+        state.previewFilterMode = "all";
         renderPreview(data);
-        showToast("미리보기가 재계산되었습니다.");
-      } catch (e) { showToast(e.message); }
-    })
-  );
+        showToast("미리보기가 재계산되었습니다.", "success");
+      } catch (e) { showToast(e.message, "error"); }
+    });
+  });
 
   $("cancelPreviewBtn").addEventListener("click", () => {
     state.previewToken = "";
@@ -620,8 +947,12 @@
 
   $("commitUploadBtn").addEventListener("click", async () => {
     if (!state.previewToken) return;
+    if (state.jobRunning) {
+      showToast("진행 중인 작업이 끝난 뒤 실행해 주세요.", "warn");
+      return;
+    }
     if (state.previewStale) {
-      showToast("옵션 또는 매핑이 변경되었습니다. 먼저 [매핑/옵션 재계산]을 실행하세요.");
+      showToast("옵션 또는 매핑이 변경되었습니다. 먼저 [매핑/옵션 재계산]을 실행하세요.", "warn");
       return;
     }
     const plan = state.previewData?.plan;
@@ -649,9 +980,10 @@
         state.previewData = null;
         markPreviewStale(false);
         $("previewCard").classList.add("hidden");
-        showToast("반영 및 지오코딩 작업이 시작되었습니다.");
+        showToast("반영 및 지오코딩 작업이 시작되었습니다.", "info");
         await refreshStatus();
-      } catch (e) { showToast(e.message); }
+        scheduleStatusPoll();
+      } catch (e) { showToast(e.message, "error"); }
     });
   });
 
@@ -675,11 +1007,13 @@
           const typeBadge = r.run_type === "publish"
             ? `<span class="badge badge-success">배포</span>`
             : `<span class="badge badge-info">업로드</span>`;
+          const scopeLabel = CARD_SCOPE_LABELS[r.card_scope] || r.card_scope || "-";
+          const modeLabel = MERGE_MODE_LABELS[r.merge_mode] || r.merge_mode || "-";
           return `<tr>
             <td class="num">#${r.id}</td>
             <td>${typeBadge}</td>
             <td class="cell-ellipsis" title="${esc(r.filename)}">${esc(r.filename)} ${r.published_version ? `<span class="badge badge-neutral">${esc(r.published_version)}</span>` : ""}</td>
-            <td class="muted">${esc(r.card_scope || "-")} / ${esc(r.merge_mode || "-")}</td>
+            <td class="muted">${esc(scopeLabel)} / ${esc(modeLabel)}</td>
             <td class="num">+${Number(r.added_count).toLocaleString()}</td>
             <td class="num">${Number(r.updated_count).toLocaleString()}</td>
             <td class="num">${Number(r.merged_card_count).toLocaleString()}</td>
@@ -690,34 +1024,104 @@
         })
         .join("");
       tbody.querySelectorAll("button[data-run-id]").forEach((b) => {
-        b.addEventListener("click", () => loadRunChanges(Number(b.dataset.runId)));
+        b.addEventListener("click", () => {
+          state.runChangesRunId = Number(b.dataset.runId);
+          state.runChangesPage = 1;
+          state.runChangesType = "";
+          loadRunChanges({ scrollToBox: true });
+        });
       });
     } catch (e) {
       tbody.innerHTML = `<tr><td colspan="10" class="muted" style="text-align:center;">이력 조회 실패: ${esc(e.message)}</td></tr>`;
-      showToast(`이력 조회 오류: ${e.message}`);
+      showToast(`이력 조회 오류: ${e.message}`, "error");
     }
   }
 
-  async function loadRunChanges(runId) {
+  function renderRunChangeTypeChips() {
+    const types = [
+      ["", "전체"],
+      ["add", "신규"],
+      ["restore", "복구"],
+      ["merge_card", "카드병합"],
+      ["update", "수정"],
+      ["card_strip", "카드해제"],
+      ["remove", "삭제"],
+    ];
+    const box = $("runChangeTypeChips");
+    box.innerHTML = types
+      .map(([code, label]) => `<button type="button" class="btn btn-sm ${state.runChangesType === code ? "btn-primary" : ""}" data-rct="${esc(code)}">${esc(label)}</button>`)
+      .join("");
+    box.querySelectorAll("button[data-rct]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.runChangesType = btn.dataset.rct;
+        state.runChangesPage = 1;
+        loadRunChanges();
+      });
+    });
+  }
+
+  async function loadRunChanges({ scrollToBox = false } = {}) {
+    if (!state.runChangesRunId) return;
+    const runId = state.runChangesRunId;
+    const tbody = $("runChangesBody");
+    $("runChangesBox").classList.remove("hidden");
+    renderRunChangeTypeChips();
+    tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;">변동 내역을 불러오는 중...</td></tr>`;
+    if (scrollToBox) {
+      $("runChangesBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
     try {
-      const data = await api(`/api/runs/${runId}/changes?page=1&pageSize=100`);
+      const p = new URLSearchParams({
+        page: String(state.runChangesPage),
+        pageSize: "50",
+      });
+      if (state.runChangesType) p.set("changeType", state.runChangesType);
+      const data = await api(`/api/runs/${runId}/changes?${p.toString()}`);
+      state.runChangesTotalPages = data.totalPages || 1;
       $("runChangesTitle").textContent = `회차 #${runId} 변동 내역 (${data.total.toLocaleString()}건)`;
-      $("runChangesBox").classList.remove("hidden");
-      $("runChangesBody").innerHTML = data.items.length
-        ? data.items.map((c) => `<tr>
-            <td><span class="badge badge-info">${esc(c.change_type)}</span></td>
+      $("runChangesPageInfo").textContent = `${data.page} / ${state.runChangesTotalPages}`;
+      $("runChangesPrevBtn").disabled = data.page <= 1;
+      $("runChangesNextBtn").disabled = data.page >= state.runChangesTotalPages;
+
+      if (!data.items.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;">해당 조건의 변동 내역이 없습니다.</td></tr>`;
+        return;
+      }
+      const listIds = data.items.map((c) => c.store_id).filter(Boolean);
+      tbody.innerHTML = data.items
+        .map((c) => {
+          const [t, cls] = ACTION_BADGES[c.change_type] || [c.change_type, "badge-neutral"];
+          return `<tr class="clickable" data-store-id="${esc(c.store_id)}">
+            <td><span class="badge ${cls}">${esc(t)}</span></td>
             <td>${esc(c.sigungu)}</td>
-            <td>${esc(c.name)}</td>
+            <td><strong>${esc(c.name)}</strong></td>
             <td class="cell-ellipsis" title="${esc(c.address)}">${esc(c.address)}</td>
             <td>${esc(c.card_summary)}</td>
             <td class="muted cell-ellipsis" title="${esc(c.detail)}">${esc(c.detail)}</td>
-          </tr>`).join("")
-        : `<tr><td colspan="6" class="muted" style="text-align:center;">변동 내역 없음</td></tr>`;
+          </tr>`;
+        })
+        .join("");
+      tbody.querySelectorAll("tr[data-store-id]").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          if (tr.dataset.storeId) openStoreDrawer(tr.dataset.storeId, listIds);
+        });
+      });
     } catch (e) {
-      showToast(`변동 내역 조회 오류: ${e.message}`);
+      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;">변동 내역 조회 실패: ${esc(e.message)}</td></tr>`;
+      showToast(`변동 내역 조회 오류: ${e.message}`, "error");
     }
   }
-  $("closeRunChangesBtn").addEventListener("click", () => $("runChangesBox").classList.add("hidden"));
+
+  $("closeRunChangesBtn").addEventListener("click", () => {
+    $("runChangesBox").classList.add("hidden");
+    state.runChangesRunId = null;
+  });
+  $("runChangesPrevBtn").addEventListener("click", () => {
+    if (state.runChangesPage > 1) { state.runChangesPage--; loadRunChanges(); }
+  });
+  $("runChangesNextBtn").addEventListener("click", () => {
+    if (state.runChangesPage < state.runChangesTotalPages) { state.runChangesPage++; loadRunChanges(); }
+  });
   $("refreshRunsBtn").addEventListener("click", loadRuns);
   $("runsPrevBtn").addEventListener("click", () => { if (state.runsPage > 1) { state.runsPage--; loadRuns(); } });
   $("runsNextBtn").addEventListener("click", () => { if (state.runsPage < state.runsTotalPages) { state.runsPage++; loadRuns(); } });
@@ -735,12 +1139,178 @@
     return params;
   }
 
+  function renderActiveStoreFilterChips() {
+    const chips = [];
+    const q = $("stQuery").value.trim();
+    if (q) chips.push({ label: `검색: ${q}`, clear: () => { $("stQuery").value = ""; } });
+    if ($("stSigungu").value) {
+      chips.push({ label: `시·군: ${$("stSigungu").value}`, clear: () => { $("stSigungu").value = ""; } });
+    }
+    if ($("stCategory").value) {
+      const txt = $("stCategory").selectedOptions[0]?.textContent || $("stCategory").value;
+      chips.push({ label: `업종: ${txt}`, clear: () => { $("stCategory").value = ""; } });
+    }
+    if ($("stCardType").value) {
+      const txt = $("stCardType").selectedOptions[0]?.textContent || $("stCardType").value;
+      chips.push({ label: `카드사: ${txt}`, clear: () => { $("stCardType").value = ""; } });
+    }
+    if ($("stStatus").value && $("stStatus").value !== "active") {
+      const txt = $("stStatus").selectedOptions[0]?.textContent || $("stStatus").value;
+      chips.push({ label: `상태: ${txt}`, clear: () => { $("stStatus").value = "active"; } });
+    }
+    if ($("stGeocode").value) {
+      const txt = $("stGeocode").selectedOptions[0]?.textContent || $("stGeocode").value;
+      chips.push({ label: `위치: ${txt}`, clear: () => { $("stGeocode").value = ""; } });
+    }
+    if ($("stManualLocked").value) {
+      const txt = $("stManualLocked").selectedOptions[0]?.textContent || $("stManualLocked").value;
+      chips.push({ label: `보호: ${txt}`, clear: () => { $("stManualLocked").value = ""; } });
+    }
+
+    const wrap = $("stActiveFilters");
+    if (!chips.length) {
+      wrap.classList.add("hidden");
+      wrap.innerHTML = "";
+      return;
+    }
+    wrap.classList.remove("hidden");
+    wrap.innerHTML = chips
+      .map((c, idx) => `<span class="filter-chip">${esc(c.label)} <button type="button" data-fchip-idx="${idx}" aria-label="${esc(c.label)} 해제">×</button></span>`)
+      .join("");
+    wrap.querySelectorAll("button[data-fchip-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        chips[Number(btn.dataset.fchipIdx)].clear();
+        state.storesPage = 1;
+        loadStores();
+      });
+    });
+  }
+
+  function updateStoreSortIndicators() {
+    document.querySelectorAll("#tab-stores thead th.sortable").forEach((th) => {
+      const key = th.dataset.sort;
+      const ind = th.querySelector(".sort-ind");
+      if (!ind) return;
+      if (state.storesSortBy === key) {
+        ind.textContent = state.storesSortDir === "desc" ? "▼" : "▲";
+      } else {
+        ind.textContent = "";
+      }
+    });
+  }
+
+  document.querySelectorAll("#tab-stores thead th.sortable").forEach((th) => {
+    th.addEventListener("click", () => {
+      const key = th.dataset.sort;
+      if (state.storesSortBy !== key) {
+        state.storesSortBy = key;
+        state.storesSortDir = key === "updatedAt" ? "desc" : "asc";
+      } else if (state.storesSortDir === "asc") {
+        state.storesSortDir = "desc";
+      } else {
+        state.storesSortBy = "";
+        state.storesSortDir = "";
+      }
+      state.storesPage = 1;
+      loadStores();
+    });
+  });
+
+  function updateStoreBulkUI() {
+    const allChecks = Array.from(document.querySelectorAll(".st-chk"));
+    const checkedCount = allChecks.filter((c) => c.checked).length;
+    const bar = $("stBulkBar");
+    bar.classList.toggle("hidden", checkedCount === 0);
+    $("stBulkCount").textContent = `${checkedCount}건 선택됨`;
+
+    const selectAll = $("stSelectAll");
+    selectAll.checked = allChecks.length > 0 && checkedCount === allChecks.length;
+    selectAll.indeterminate = checkedCount > 0 && checkedCount < allChecks.length;
+  }
+
+  async function runStoreBulkAction(btn, action, value, confirmMsg) {
+    const ids = Array.from(document.querySelectorAll(".st-chk:checked")).map((c) => c.value);
+    if (!ids.length) {
+      showToast("일괄 처리할 매장을 먼저 선택해 주세요.", "warn");
+      return;
+    }
+    if (confirmMsg && !confirm(confirmMsg(ids.length))) return;
+    await withBusy(btn, "처리 중...", async () => {
+      try {
+        const res = await api("/api/stores/bulk", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ storeIds: ids, action, value }),
+        });
+        if (res.failed > 0) {
+          showToast(
+            `일괄 처리 완료: 성공 ${res.succeeded}건 · 실패 ${res.failed}건`,
+            "warn"
+          );
+        } else {
+          showToast(`${res.succeeded}건 일괄 처리가 완료되었습니다.`, "success");
+        }
+        await Promise.all([refreshStatus(), loadStores()]);
+      } catch (e) {
+        showToast(`일괄 처리 오류: ${e.message}`, "error");
+      }
+    });
+  }
+
+  $("stSelectAll").addEventListener("change", () => {
+    document.querySelectorAll(".st-chk").forEach((c) => { c.checked = $("stSelectAll").checked; });
+    updateStoreBulkUI();
+  });
+  $("stBulkClearBtn").addEventListener("click", () => {
+    document.querySelectorAll(".st-chk").forEach((c) => { c.checked = false; });
+    updateStoreBulkUI();
+  });
+  $("stBulkDeleteBtn").addEventListener("click", () =>
+    runStoreBulkAction(
+      $("stBulkDeleteBtn"),
+      "delete",
+      null,
+      (n) => `선택한 ${n}개 사용처를 일괄 삭제 처리하시겠습니까?`
+    )
+  );
+  $("stBulkRestoreBtn").addEventListener("click", () =>
+    runStoreBulkAction(
+      $("stBulkRestoreBtn"),
+      "restore",
+      null,
+      (n) => `선택한 ${n}개 사용처를 일괄 복구하시겠습니까?`
+    )
+  );
+  $("stBulkLockBtn").addEventListener("click", () =>
+    runStoreBulkAction($("stBulkLockBtn"), "set_lock", true, null)
+  );
+  $("stBulkUnlockBtn").addEventListener("click", () =>
+    runStoreBulkAction($("stBulkUnlockBtn"), "set_lock", false, null)
+  );
+  $("stBulkCategoryBtn").addEventListener("click", () => {
+    const catCode = $("stBulkCategorySelect").value;
+    const catLabel = $("stBulkCategorySelect").selectedOptions[0]?.textContent || catCode;
+    runStoreBulkAction(
+      $("stBulkCategoryBtn"),
+      "set_category",
+      catCode,
+      (n) => `선택한 ${n}개 사용처의 대표 업종을 '${catLabel}'(으)로 일괄 변경하시겠습니까?`
+    );
+  });
+
   async function loadStores() {
     const tbody = $("storesTableBody");
-    tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;">사용처 목록을 불러오는 중...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;">사용처 목록을 불러오는 중...</td></tr>`;
+    $("stSelectAll").checked = false;
+    $("stSelectAll").indeterminate = false;
+    $("stBulkBar").classList.add("hidden");
+    renderActiveStoreFilterChips();
+    updateStoreSortIndicators();
     syncUrlState();
     try {
       const params = storeFilterQuery();
+      if (state.storesSortBy) params.set("sortBy", state.storesSortBy);
+      if (state.storesSortDir) params.set("sortDir", state.storesSortDir);
       params.set("page", String(state.storesPage));
       params.set("pageSize", $("stPageSize").value);
       const data = await api(`/api/stores?${params.toString()}`);
@@ -752,7 +1322,8 @@
 
       if (!data.items.length) {
         state.currentListIds = [];
-        tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;">검색 결과가 없습니다.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;">검색 결과가 없습니다.</td></tr>`;
+        updateStoreBulkUI();
         return;
       }
       const listIds = data.items.map((s) => s.id);
@@ -765,23 +1336,30 @@
             ? `<span class="badge badge-success">등록</span>`
             : `<span class="badge badge-neutral">삭제</span>`;
           const lockIcon = s.isManualLocked ? " 🔒" : "";
+          const updatedShort = formatShortDate(s.lastUpdatedAt);
           return `<tr class="clickable" data-store-id="${esc(s.id)}">
+            <td onclick="event.stopPropagation()"><input type="checkbox" class="st-chk" value="${esc(s.id)}"></td>
             <td>${esc(s.sigungu)}</td>
             <td><strong>${esc(s.name)}</strong>${lockIcon}</td>
             <td>${esc(s.categoryName)}</td>
             <td><span class="badge badge-info">${esc(s.cardLabel)}</span></td>
             <td class="cell-ellipsis" title="${esc(s.address)}">${esc(s.address)}</td>
             <td>${geoBadge}</td>
-            <td>${stBadge}</td>
+            <td style="white-space:nowrap;">${stBadge} <span class="muted" style="font-size:11px;" title="${esc(s.lastUpdatedAt)}">${esc(updatedShort)}</span></td>
           </tr>`;
         })
         .join("");
       tbody.querySelectorAll("tr[data-store-id]").forEach((tr) => {
         tr.addEventListener("click", () => openStoreDrawer(tr.dataset.storeId, listIds));
       });
+      tbody.querySelectorAll(".st-chk").forEach((chk) => {
+        chk.addEventListener("change", updateStoreBulkUI);
+      });
+      updateStoreBulkUI();
     } catch (e) {
-      tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;">사용처 조회 실패: ${esc(e.message)}</td></tr>`;
-      showToast(`사용처 조회 오류: ${e.message}`);
+      tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;">사용처 조회 실패: ${esc(e.message)}</td></tr>`;
+      showToast(`사용처 조회 오류: ${e.message}`, "error");
+      updateStoreBulkUI();
     }
   }
 
@@ -793,6 +1371,8 @@
   $("stResetBtn").addEventListener("click", () => {
     ["stQuery", "stSigungu", "stCategory", "stCardType", "stGeocode", "stManualLocked"].forEach((id) => { $(id).value = ""; });
     $("stStatus").value = "active";
+    state.storesSortBy = "";
+    state.storesSortDir = "";
     state.storesPage = 1;
     loadStores();
   });
@@ -812,11 +1392,21 @@
   });
 
   // 사용처 직접 추가 모달
-  function closeAddModal() {
+  function isAddModalDirty() {
+    if ($("addStoreOverlay").classList.contains("hidden")) return false;
+    return ["addName", "addRawCategory", "addAddress", "addPhone", "addBizNo", "addLat", "addLng"]
+      .some((id) => $(id).value.trim() !== "");
+  }
+
+  function closeAddModal({ force = false } = {}) {
+    if (!force && isAddModalDirty()) {
+      if (!confirm("입력 중인 사용처 정보가 있습니다. 창을 닫으시겠습니까?")) return;
+    }
     $("addStoreOverlay").classList.add("hidden");
   }
+
   $("openAddStoreBtn").addEventListener("click", () => $("addStoreOverlay").classList.remove("hidden"));
-  $("closeAddModalBtn").addEventListener("click", closeAddModal);
+  $("closeAddModalBtn").addEventListener("click", () => closeAddModal());
   $("addStoreOverlay").addEventListener("click", (e) => {
     if (e.target === $("addStoreOverlay")) closeAddModal();
   });
@@ -829,7 +1419,7 @@
         const rawLat = $("addLat").value.trim();
         const rawLng = $("addLng").value.trim();
         if ((rawLat && !rawLng) || (!rawLat && rawLng)) {
-          showToast("수동 좌표는 위도와 경도를 모두 입력하거나 모두 비워 주세요.");
+          showToast("수동 좌표는 위도와 경도를 모두 입력하거나 모두 비워 주세요.", "warn");
           return;
         }
         const payload = {
@@ -855,15 +1445,15 @@
         $("addGj").checked = true;
         $("addNh").checked = true;
         $("addLocked").checked = true;
-        closeAddModal();
-        showToast("사용처가 등록되었습니다.");
+        closeAddModal({ force: true });
+        showToast("사용처가 등록되었습니다.", "success");
         await Promise.all([refreshStatus(), loadStores()]);
-      } catch (err) { showToast(err.message); }
+      } catch (err) { showToast(err.message, "error"); }
     });
   });
 
   // ---------------- 우측 상세/편집 드로어 ----------------
-  function getDrawerFormSnapshot() {
+  function getDrawerBasicSnapshot() {
     return JSON.stringify({
       name: $("drName").value.trim(),
       sigungu: $("drSigungu").value,
@@ -875,21 +1465,50 @@
       gj: $("drGj").checked,
       nh: $("drNh").checked,
       locked: $("drLocked").checked,
+    });
+  }
+
+  function getDrawerCoordSnapshot() {
+    return JSON.stringify({
       lat: $("drLat").value.trim(),
       lng: $("drLng").value.trim(),
       memo: $("drCoordMemo").value.trim(),
     });
   }
 
-  function isDrawerDirty() {
+  function isDrawerBasicDirty() {
     if ($("drawerOverlay").classList.contains("hidden") || !state.currentStore) return false;
-    return getDrawerFormSnapshot() !== state.drawerInitialSnapshot;
+    return getDrawerBasicSnapshot() !== state.drawerInitialBasic;
+  }
+
+  function isDrawerCoordDirty() {
+    if ($("drawerOverlay").classList.contains("hidden") || !state.currentStore) return false;
+    return getDrawerCoordSnapshot() !== state.drawerInitialCoord;
+  }
+
+  function isDrawerDirty() {
+    return isDrawerBasicDirty() || isDrawerCoordDirty();
+  }
+
+  function updateDrawerDirtyUI() {
+    $("drDirtyBadge").classList.toggle("hidden", !isDrawerDirty());
   }
 
   function confirmDiscardDrawer() {
     if (!isDrawerDirty()) return true;
     return confirm("저장하지 않은 변경 사항이 있습니다. 변경 내용을 버리고 이동/닫기 하시겠습니까?");
   }
+
+  [
+    "drName", "drSigungu", "drCategory", "drRawCategory", "drAddress",
+    "drPhone", "drBizNo", "drGj", "drNh", "drLocked",
+    "drLat", "drLng", "drCoordMemo",
+  ].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("input", updateDrawerDirtyUI);
+    el.addEventListener("change", updateDrawerDirtyUI);
+  });
 
   function updateDrawerNav() {
     const ids = state.currentListIds || [];
@@ -909,27 +1528,33 @@
     if (Array.isArray(listIds)) state.currentListIds = listIds;
     try {
       const data = await api(`/api/stores/${encodeURIComponent(storeId)}`);
+      $("drAddressChangedAlert").classList.add("hidden");
       fillDrawer(data.store);
       $("drawerOverlay").classList.remove("hidden");
+      updateDrawerDirtyUI();
     } catch (e) {
-      showToast(`상세 조회 오류: ${e.message}`);
+      showToast(`상세 조회 오류: ${e.message}`, "error");
     }
   }
 
-  function fillDrawer(s) {
+  function fillDrawer(s, { preserveBasic = false, preserveCoord = false } = {}) {
     state.currentStore = s;
     $("drTitle").textContent = s.name;
     $("drSubMeta").textContent = `ID: ${s.id} · 등록: ${s.firstSeenAt} · 출처: ${s.sourceNote || "-"}`;
-    $("drName").value = s.name;
-    $("drSigungu").value = s.sigungu;
-    $("drCategory").value = s.category;
-    $("drRawCategory").value = s.rawCategory || "";
-    $("drAddress").value = s.address || "";
-    $("drPhone").value = s.phone || "";
-    $("drBizNo").value = s.businessNo || "";
-    $("drGj").checked = s.supportGwangju;
-    $("drNh").checked = s.supportNh;
-    $("drLocked").checked = s.isManualLocked;
+
+    if (!preserveBasic) {
+      $("drName").value = s.name;
+      $("drSigungu").value = s.sigungu;
+      $("drCategory").value = s.category;
+      $("drRawCategory").value = s.rawCategory || "";
+      $("drAddress").value = s.address || "";
+      $("drPhone").value = s.phone || "";
+      $("drBizNo").value = s.businessNo || "";
+      $("drGj").checked = s.supportGwangju;
+      $("drNh").checked = s.supportNh;
+      $("drLocked").checked = s.isManualLocked;
+      state.drawerInitialBasic = getDrawerBasicSnapshot();
+    }
 
     const delBtn = $("drDeleteRestoreBtn");
     delBtn.textContent = s.status === "active" ? "삭제 처리" : "사용처 복구";
@@ -938,24 +1563,35 @@
     $("drGeoInfo").textContent = s.latitude != null
       ? `좌표 확인됨 (${s.geocodeStage || "geocoded"} · ${s.geocodeMatchedQuery || ""})`
       : `위치 미확인 (${s.geocodeFailReasonLabel || "대기 중"}: ${s.geocodeFailReasonDetail || ""})`;
-    $("drLat").value = s.latitude != null ? s.latitude : "";
-    $("drLng").value = s.longitude != null ? s.longitude : "";
-    $("drCoordMemo").value = s.manualCoordMemo || "";
+
+    if (s.latitude != null) {
+      $("drAddressChangedAlert").classList.add("hidden");
+    }
+
+    if (!preserveCoord) {
+      $("drLat").value = s.latitude != null ? s.latitude : "";
+      $("drLng").value = s.longitude != null ? s.longitude : "";
+      $("drCoordMemo").value = s.manualCoordMemo || "";
+      state.drawerInitialCoord = getDrawerCoordSnapshot();
+    }
 
     const mapQuery = encodeURIComponent(`${s.sigungu} ${s.name}`);
     $("drKakaoMapLink").href = s.latitude != null
       ? `https://map.kakao.com/link/map/${encodeURIComponent(s.name)},${s.latitude},${s.longitude}`
       : `https://map.kakao.com/link/search/${mapQuery}`;
 
-    state.drawerInitialSnapshot = getDrawerFormSnapshot();
     updateDrawerNav();
+    updateDrawerDirtyUI();
   }
 
   function closeDrawer() {
     if (!confirmDiscardDrawer()) return;
     $("drawerOverlay").classList.add("hidden");
+    $("drAddressChangedAlert").classList.add("hidden");
     state.currentStore = null;
-    state.drawerInitialSnapshot = "";
+    state.drawerInitialBasic = "";
+    state.drawerInitialCoord = "";
+    updateDrawerDirtyUI();
   }
 
   $("drCloseBtn").addEventListener("click", closeDrawer);
@@ -986,6 +1622,13 @@
     }
   });
 
+  window.addEventListener("beforeunload", (e) => {
+    if (isDrawerDirty() || isPolicyDirty() || isAddModalDirty()) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
   $("drCopyIdBtn").addEventListener("click", () => {
     if (state.currentStore) copyToClipboard(state.currentStore.id, "매장 ID");
   });
@@ -1001,12 +1644,17 @@
     e.preventDefault();
     $("drLat").value = m[1];
     $("drLng").value = m[2];
-    showToast(`위도(${m[1]})와 경도(${m[2]})가 자동으로 분리 입력되었습니다.`);
+    updateDrawerDirtyUI();
+    showToast(`위도(${m[1]})와 경도(${m[2]})가 자동으로 분리 입력되었습니다.`, "info");
   });
 
   $("drEditForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!state.currentStore) return;
+    const prevAddress = state.currentStore.address || "";
+    const hadCoord = state.currentStore.latitude != null;
+    const coordDirty = isDrawerCoordDirty();
+
     await withBusy($("drSaveBasicBtn"), "저장 중...", async () => {
       try {
         const res = await api(`/api/stores/${encodeURIComponent(state.currentStore.id)}`, {
@@ -1025,11 +1673,34 @@
             isManualLocked: $("drLocked").checked,
           }),
         });
-        fillDrawer(res.store);
-        showToast("기본 정보가 저장되었습니다.");
+        fillDrawer(res.store, { preserveCoord: coordDirty });
+
+        const addressChangedAndCleared =
+          res.store.address !== prevAddress &&
+          res.store.latitude == null &&
+          !res.store.isManualCoord;
+
+        if (addressChangedAndCleared) {
+          $("drAddressChangedAlert").classList.remove("hidden");
+          showToast(
+            hadCoord
+              ? "기본 정보가 저장되었으며 주소 변경으로 좌표가 초기화되었습니다. 재지오코딩을 실행해 주세요."
+              : "기본 정보가 저장되었습니다. 아래에서 [지금 바로 재지오코딩]을 실행할 수 있습니다.",
+            "warn"
+          );
+        } else {
+          showToast(
+            coordDirty
+              ? "기본 정보가 저장되었습니다. 입력 중인 수동 좌표는 유지되었습니다."
+              : "기본 정보가 저장되었습니다.",
+            "success"
+          );
+        }
+
         refreshStatus();
         if (state.activeTab === "stores") loadStores();
-      } catch (err) { showToast(err.message); }
+        if (state.activeTab === "failures") loadFailures();
+      } catch (err) { showToast(err.message, "error"); }
     });
   });
 
@@ -1038,16 +1709,18 @@
     const isDelete = state.currentStore.status === "active";
     if (isDelete && !confirm(`'${state.currentStore.name}' 사용처를 삭제 처리하시겠습니까?`)) return;
     const sid = state.currentStore.id;
+    const basicDirty = isDrawerBasicDirty();
+    const coordDirty = isDrawerCoordDirty();
     await withBusy($("drDeleteRestoreBtn"), isDelete ? "삭제 중..." : "복구 중...", async () => {
       try {
         const res = isDelete
           ? await api(`/api/stores/${encodeURIComponent(sid)}`, { method: "DELETE" })
           : await api(`/api/stores/${encodeURIComponent(sid)}/restore`, { method: "POST" });
-        fillDrawer(res.store);
-        showToast(res.store.status === "active" ? "사용처가 복구되었습니다." : "사용처가 삭제 처리되었습니다.");
+        fillDrawer(res.store, { preserveBasic: basicDirty, preserveCoord: coordDirty });
+        showToast(res.store.status === "active" ? "사용처가 복구되었습니다." : "사용처가 삭제 처리되었습니다.", "success");
         refreshStatus();
         if (state.activeTab === "stores") loadStores();
-      } catch (err) { showToast(err.message); }
+      } catch (err) { showToast(err.message, "error"); }
     });
   });
 
@@ -1056,13 +1729,13 @@
     const rawLat = $("drLat").value.trim();
     const rawLng = $("drLng").value.trim();
     if (!rawLat || !rawLng) {
-      showToast("위도와 경도를 모두 입력해 주세요.");
+      showToast("위도와 경도를 모두 입력해 주세요.", "warn");
       return;
     }
     const lat = Number(rawLat);
     const lng = Number(rawLng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-      showToast("유효한 위도/경도 숫자를 입력해 주세요.");
+      showToast("유효한 위도/경도 숫자를 입력해 주세요.", "warn");
       return;
     }
     if (lat < 33.0 || lat > 39.0 || lng < 124.0 || lng > 132.0) {
@@ -1070,6 +1743,7 @@
         return;
       }
     }
+    const basicDirty = isDrawerBasicDirty();
     await withBusy($("drSaveCoordBtn"), "저장 중...", async () => {
       try {
         const res = await api(`/api/stores/${encodeURIComponent(state.currentStore.id)}/coordinates`, {
@@ -1081,12 +1755,17 @@
             memo: $("drCoordMemo").value.trim(),
           }),
         });
-        fillDrawer(res.store);
-        showToast("수동 좌표가 저장되었습니다.");
+        fillDrawer(res.store, { preserveBasic: basicDirty });
+        showToast(
+          basicDirty
+            ? "수동 좌표가 저장되었습니다. 수정 중인 기본 정보는 유지되었습니다."
+            : "수동 좌표가 저장되었습니다.",
+          "success"
+        );
         refreshStatus();
         if (state.activeTab === "stores") loadStores();
         if (state.activeTab === "failures") loadFailures();
-      } catch (err) { showToast(err.message); }
+      } catch (err) { showToast(err.message, "error"); }
     });
   });
 
@@ -1095,31 +1774,39 @@
     if (!confirm(`'${state.currentStore.name}'의 수동 지정 좌표를 해제하시겠습니까?\n해제 후 위치 미확인 상태로 변경됩니다.`)) {
       return;
     }
+    const basicDirty = isDrawerBasicDirty();
     await withBusy($("drClearCoordBtn"), "해제 중...", async () => {
       try {
         const res = await api(`/api/stores/${encodeURIComponent(state.currentStore.id)}/coordinates`, { method: "DELETE" });
-        fillDrawer(res.store);
-        showToast("수동 좌표가 해제되었습니다.");
+        fillDrawer(res.store, { preserveBasic: basicDirty });
+        showToast("수동 좌표가 해제되었습니다.", "info");
         refreshStatus();
         if (state.activeTab === "stores") loadStores();
         if (state.activeTab === "failures") loadFailures();
-      } catch (err) { showToast(err.message); }
+      } catch (err) { showToast(err.message, "error"); }
     });
   });
 
-  $("drRegeocodeBtn").addEventListener("click", () =>
-    withBusy($("drRegeocodeBtn"), "지오코딩 중...", async () => {
-      if (!state.currentStore) return;
+  async function executeSingleRegeocode(triggerBtn) {
+    if (!state.currentStore) return;
+    const basicDirty = isDrawerBasicDirty();
+    await withBusy(triggerBtn, "지오코딩 중...", async () => {
       try {
         const res = await api(`/api/stores/${encodeURIComponent(state.currentStore.id)}/regeocode`, { method: "POST" });
-        fillDrawer(res.store);
-        showToast(res.geocoded ? `지오코딩 성공 (${res.stage})` : `지오코딩 실패: ${res.detail}`);
+        fillDrawer(res.store, { preserveBasic: basicDirty });
+        showToast(
+          res.geocoded ? `지오코딩 성공 (${res.stage})` : `지오코딩 실패: ${res.detail}`,
+          res.geocoded ? "success" : "warn"
+        );
         refreshStatus();
         if (state.activeTab === "stores") loadStores();
         if (state.activeTab === "failures") loadFailures();
-      } catch (err) { showToast(err.message); }
-    })
-  );
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  $("drRegeocodeBtn").addEventListener("click", () => executeSingleRegeocode($("drRegeocodeBtn")));
+  $("drQuickRegeocodeBtn").addEventListener("click", () => executeSingleRegeocode($("drQuickRegeocodeBtn")));
 
   // ---------------- 탭 3: 지오코딩 실패 ----------------
   function updateFailureSelectionUI() {
@@ -1129,7 +1816,7 @@
     btn.textContent = checkedCount > 0
       ? `선택 ${checkedCount}건 일괄 재시도`
       : "선택 항목 일괄 재시도 (0건)";
-    btn.disabled = checkedCount === 0;
+    btn.disabled = checkedCount === 0 || state.jobRunning;
 
     const selectAll = $("flSelectAll");
     selectAll.checked = allChecks.length > 0 && checkedCount === allChecks.length;
@@ -1142,6 +1829,7 @@
     } else {
       notice.classList.add("hidden");
     }
+    syncJobLockUI();
   }
 
   async function loadFailures() {
@@ -1202,7 +1890,7 @@
       updateFailureSelectionUI();
     } catch (e) {
       tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;">실패 목록 조회 오류: ${esc(e.message)}</td></tr>`;
-      showToast(`지오코딩 실패 조회 오류: ${e.message}`);
+      showToast(`지오코딩 실패 조회 오류: ${e.message}`, "error");
       updateFailureSelectionUI();
     }
   }
@@ -1212,6 +1900,13 @@
     updateFailureSelectionUI();
   });
   $("flSearchBtn").addEventListener("click", () => { state.failuresPage = 1; loadFailures(); });
+  $("flResetBtn").addEventListener("click", () => {
+    $("flQuery").value = "";
+    $("flSigungu").value = "";
+    state.failureReasonFilter = "";
+    state.failuresPage = 1;
+    loadFailures();
+  });
   $("flQuery").addEventListener("keydown", (e) => { if (e.key === "Enter") { state.failuresPage = 1; loadFailures(); } });
   $("flSigungu").addEventListener("change", () => { state.failuresPage = 1; loadFailures(); });
   $("refreshFailuresBtn").addEventListener("click", loadFailures);
@@ -1219,8 +1914,12 @@
   $("flNextBtn").addEventListener("click", () => { if (state.failuresPage < state.failuresTotalPages) { state.failuresPage++; loadFailures(); } });
 
   $("batchRegeocodeBtn").addEventListener("click", async () => {
+    if (state.jobRunning) {
+      showToast("이미 다른 작업이 실행 중입니다.", "warn");
+      return;
+    }
     const ids = Array.from(document.querySelectorAll(".fl-chk:checked")).map((c) => c.value);
-    if (!ids.length) { showToast("재시도할 매장을 먼저 선택하세요."); return; }
+    if (!ids.length) { showToast("재시도할 매장을 먼저 선택하세요.", "warn"); return; }
     const effCount = Math.min(ids.length, MAX_BATCH_REGEOCODE);
     await withBusy($("batchRegeocodeBtn"), "요청 중...", async () => {
       try {
@@ -1229,14 +1928,47 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ storeIds: ids }),
         });
-        showToast(`${effCount}건 일괄 재지오코딩을 시작했습니다.`);
+        showToast(`${effCount}건 일괄 재지오코딩을 시작했습니다.`, "info");
         await refreshStatus();
-      } catch (e) { showToast(e.message); }
+        scheduleStatusPoll();
+      } catch (e) { showToast(e.message, "error"); }
     });
     updateFailureSelectionUI();
   });
 
   // ---------------- 탭 4: 정책·공지 설정 ----------------
+  function getPolicySnapshot() {
+    return JSON.stringify({
+      year: $("polYear").value,
+      amount: $("polAmount").value.trim(),
+      deadline: $("polDeadline").value,
+      period: $("polPeriod").value.trim(),
+      banner: $("polBanner").value.trim(),
+      gov24: $("polGov24").value.trim(),
+      gjUrl: $("polGjUrl").value.trim(),
+      gjPhone: $("polGjPhone").value.trim(),
+      nhUrl: $("polNhUrl").value.trim(),
+      nhPhone: $("polNhPhone").value.trim(),
+    });
+  }
+
+  function isPolicyDirty() {
+    if (!state.policyLoaded) return false;
+    return getPolicySnapshot() !== state.policyInitialSnapshot;
+  }
+
+  function updatePolicyDirtyUI() {
+    $("policyDirtyBadge").classList.toggle("hidden", !isPolicyDirty());
+  }
+
+  ["polYear", "polAmount", "polDeadline", "polPeriod", "polBanner", "polGov24", "polGjUrl", "polGjPhone", "polNhUrl", "polNhPhone"]
+    .forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener("input", updatePolicyDirtyUI);
+      el.addEventListener("change", updatePolicyDirtyUI);
+    });
+
   async function loadPolicy() {
     try {
       const data = await api("/api/policy");
@@ -1251,8 +1983,11 @@
       $("polGjPhone").value = p.gwangjuBankPhone || "";
       $("polNhUrl").value = p.nhCardUrl || "";
       $("polNhPhone").value = p.nhCardPhone || "";
+      state.policyLoaded = true;
+      state.policyInitialSnapshot = getPolicySnapshot();
+      updatePolicyDirtyUI();
     } catch (e) {
-      showToast(`정책 설정 조회 오류: ${e.message}`);
+      showToast(`정책 설정 조회 오류: ${e.message}`, "error");
     }
   }
 
@@ -1277,19 +2012,44 @@
             nhCardPhone: $("polNhPhone").value.trim(),
           }),
         });
-        showToast("정책·공지 설정이 저장되었습니다. 상단 [앱 번들 배포] 시 앱에 반영됩니다.");
+        state.policyInitialSnapshot = getPolicySnapshot();
+        updatePolicyDirtyUI();
+        $("policyPublishAlert").classList.remove("hidden");
+        showToast("정책·공지 설정이 저장되었습니다. 번들 배포 시 앱에 반영됩니다.", "success");
         refreshStatus();
-      } catch (err) { showToast(err.message); }
+      } catch (err) { showToast(err.message, "error"); }
     });
   });
 
   // ---------------- 탭 5: 서버 로그 ----------------
-  async function loadLogs() {
+  function renderLogLines(lines) {
+    if (!lines.length) {
+      return `<span class="log-line">(표시할 로그가 없습니다)</span>`;
+    }
+    return lines
+      .map((line) => {
+        let cls = "log-line";
+        if (/\[(ERROR|CRITICAL)\]/.test(line)) {
+          cls += " log-line-error";
+        } else if (/\[(WARNING|WARN)\]/.test(line)) {
+          cls += " log-line-warn";
+        }
+        return `<span class="${cls}">${esc(line)}</span>`;
+      })
+      .join("\n");
+  }
+
+  async function loadLogs({ forceBottom = false } = {}) {
     const viewer = $("logViewer");
+    const wasNearBottom =
+      !state.logLoadedOnce ||
+      forceBottom ||
+      (viewer.scrollHeight - viewer.scrollTop - viewer.clientHeight < 48);
     try {
       const p = new URLSearchParams();
       if ($("logFileSelect").value) p.set("file", $("logFileSelect").value);
       p.set("level", $("logLevelSelect").value);
+      p.set("lines", $("logLinesSelect").value);
       if ($("logKeyword").value.trim()) p.set("q", $("logKeyword").value.trim());
       const data = await api(`/api/logs?${p.toString()}`);
 
@@ -1303,17 +2063,23 @@
         if (f.name === (prevVal || data.selectedFile)) opt.selected = true;
         sel.appendChild(opt);
       });
-      viewer.textContent = data.lines.length ? data.lines.join("\n") : "(표시할 로그가 없습니다)";
+      viewer.innerHTML = renderLogLines(data.lines || []);
+      state.logLoadedOnce = true;
+      if (forceBottom || ($("logAutoFollow").checked && wasNearBottom)) {
+        viewer.scrollTop = viewer.scrollHeight;
+      }
     } catch (e) {
       viewer.textContent = `로그 조회 실패: ${e.message}`;
-      showToast(`로그 조회 오류: ${e.message}`);
+      showToast(`로그 조회 오류: ${e.message}`, "error");
     }
   }
 
-  $("logRefreshBtn").addEventListener("click", loadLogs);
-  $("logFileSelect").addEventListener("change", loadLogs);
-  $("logLevelSelect").addEventListener("change", loadLogs);
-  $("logKeyword").addEventListener("keydown", (e) => { if (e.key === "Enter") loadLogs(); });
+  $("logRefreshBtn").addEventListener("click", () => loadLogs());
+  $("logSearchBtn").addEventListener("click", () => loadLogs({ forceBottom: true }));
+  $("logFileSelect").addEventListener("change", () => loadLogs({ forceBottom: true }));
+  $("logLevelSelect").addEventListener("change", () => loadLogs({ forceBottom: true }));
+  $("logLinesSelect").addEventListener("change", () => loadLogs({ forceBottom: true }));
+  $("logKeyword").addEventListener("keydown", (e) => { if (e.key === "Enter") loadLogs({ forceBottom: true }); });
   $("logDownloadBtn").addEventListener("click", () => {
     const file = $("logFileSelect").value;
     if (file) window.location.href = `/api/logs/download?file=${encodeURIComponent(file)}`;
@@ -1321,9 +2087,10 @@
   $("logAutoFollow").addEventListener("change", () => {
     clearInterval(state.logTimer);
     if ($("logAutoFollow").checked) {
+      loadLogs({ forceBottom: true });
       state.logTimer = setInterval(() => { if (state.activeTab === "logs") loadLogs(); }, 3000);
     }
   });
 
-  init().catch((e) => showToast(`초기화 오류: ${e.message}`));
+  init().catch((e) => showToast(`초기화 오류: ${e.message}`, "error"));
 })();

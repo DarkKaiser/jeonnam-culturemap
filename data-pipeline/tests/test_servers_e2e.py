@@ -141,6 +141,42 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert logs_res.status_code == 200
         assert len(logs_res.json()["lines"]) == 1
         assert sess.get(f"{admin_url}/api/logs/download?file=../secret.env", timeout=5).status_code == 404
+
+        # 8. 수동편집 보호 필터(true/1), 정렬, 일괄 처리 API 및 일괄 재지오코딩 실패 리포트 확인
+        stores_res = sess.get(
+            f"{admin_url}/api/stores?sortBy=name&sortDir=asc", timeout=5
+        )
+        assert stores_res.status_code == 200
+        store_id = stores_res.json()["items"][0]["id"]
+
+        # 일괄 수동보호 켜기
+        bulk_res = sess.post(
+            f"{admin_url}/api/stores/bulk",
+            headers={"X-CSRF-Token": csrf},
+            json={"storeIds": [store_id, "missing-id"], "action": "set_lock", "value": True},
+            timeout=5,
+        )
+        assert bulk_res.status_code == 200
+        assert bulk_res.json()["succeeded"] == 1
+        assert bulk_res.json()["failed"] == 1
+
+        # manualLocked=true / manualLocked=1 모두 조회 일치
+        assert sess.get(f"{admin_url}/api/stores?manualLocked=true", timeout=5).json()["total"] == 1
+        assert sess.get(f"{admin_url}/api/stores?manualLocked=1", timeout=5).json()["total"] == 1
+
+        # 일괄 재지오코딩 동기 실행 시 failedItems 상세 반환 확인 (NoOpGeocoder -> api_key_missing 실패)
+        retry_res = sess.post(
+            f"{admin_url}/api/geocode-failures/retry",
+            headers={"X-CSRF-Token": csrf},
+            json={"storeIds": [store_id], "synchronous": True},
+            timeout=5,
+        )
+        assert retry_res.status_code == 200
+        last_result = retry_res.json()["job"]["lastResult"]
+        assert last_result["failed"] == 1
+        assert len(last_result["failedItems"]) == 1
+        assert last_result["failedItems"][0]["storeId"] == store_id
+        assert last_result["failedItems"][0]["name"] == "순천 중앙서점"
     finally:
         admin_srv.shutdown()
         admin_srv.server_close()

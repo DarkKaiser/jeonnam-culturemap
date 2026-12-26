@@ -48,6 +48,26 @@
     </div>
   </section>
 
+  <section class="dist-section" id="distSection">
+    <div class="dist-bar">
+      <div class="row-wrap">
+        <strong>전남 22개 시·군 / 8개 업종 현황</strong>
+        <span class="muted" id="distSummaryText">데이터 로딩 중...</span>
+      </div>
+      <button type="button" id="distToggleBtn" class="btn btn-sm" aria-expanded="false">현황 펼치기</button>
+    </div>
+    <div id="distBody" class="dist-body hidden">
+      <div class="dist-group">
+        <div class="dist-group-title">시·군별 등록 사용처 (클릭 시 필터 적용 · 0곳 강조)</div>
+        <div id="distSigunguGrid" class="chip-grid"></div>
+      </div>
+      <div class="dist-group">
+        <div class="dist-group-title">대표 업종별 등록 사용처 (클릭 시 필터 적용)</div>
+        <div id="distCategoryGrid" class="chip-grid"></div>
+      </div>
+    </div>
+  </section>
+
   <section id="jobBanner" class="job-banner hidden">
     <div class="row-wrap" style="justify-content:space-between;">
       <strong id="jobPhaseText">작업 진행 중...</strong>
@@ -59,8 +79,29 @@
   </section>
 
   <section id="jobResultBanner" class="job-result-banner alert alert-info hidden">
-    <span id="jobResultText"></span>
-    <button type="button" id="closeJobResultBtn" class="btn btn-sm">닫기</button>
+    <div class="job-result-head">
+      <span id="jobResultText"></span>
+      <div class="row-wrap">
+        <button type="button" id="toggleJobFailBtn" class="btn btn-sm hidden">실패 상세 보기</button>
+        <button type="button" id="retryJobFailBtn" class="btn btn-sm btn-primary hidden">실패 건 재시도</button>
+        <button type="button" id="closeJobResultBtn" class="btn btn-sm">닫기</button>
+      </div>
+    </div>
+    <div id="jobFailListWrap" class="job-fail-list-wrap hidden">
+      <div class="table-wrap" style="max-height:220px;">
+        <table>
+          <thead>
+            <tr>
+              <th>시·군</th>
+              <th>상호명</th>
+              <th>실패 사유</th>
+              <th>상세</th>
+            </tr>
+          </thead>
+          <tbody id="jobFailListBody"></tbody>
+        </table>
+      </div>
+    </div>
   </section>
 
   <nav class="tabs" id="mainTabs">
@@ -98,11 +139,12 @@
           </label>
           <label class="field">
             <span>동기화 시·군 범위 (선택 범위 동기화 시)</span>
-            <select id="upSigunguScope">
+            <select id="upSigunguScope" disabled title="반영 모드가 '선택 범위 동기화'일 때만 적용됩니다.">
               <option value="FILE_SIGUNGU" selected>파일에 포함된 시·군만</option>
               <option value="ALL_JEONNAM">전남 22개 시·군 전체</option>
               <option value="SELECTED_SIGUNGU">특정 시·군 직접 선택</option>
             </select>
+            <span class="field-hint" id="upSigunguScopeHint">누적 병합 모드에서는 사용되지 않습니다.</span>
           </label>
           <label class="field">
             <span>기본 시·군 힌트 (엑셀에 시·군 컬럼 없을 때)</span>
@@ -125,6 +167,10 @@
             </div>
           </div>
           <div id="upSelectedSigunguGrid" class="sigungu-multi-grid"></div>
+        </div>
+
+        <div id="upScopedSyncWarn" class="alert alert-warn hidden" style="margin-bottom:14px;">
+          <strong>주의 (선택 범위 동기화):</strong> 지정한 시·군·카드사 범위 내에서 이번 파일에 없는 기존 매장은 <strong>지원 카드사 해제 또는 삭제 처리</strong>됩니다. (수동편집 보호 매장은 유지)
         </div>
 
         <div class="row-wrap" style="margin-bottom:14px;">
@@ -172,7 +218,17 @@
 
         <div class="grid-3" id="colMappingGrid" style="margin-bottom:16px;"></div>
 
-        <div class="kpi-strip" style="padding:0; margin-bottom:16px;" id="previewKpis"></div>
+        <div class="kpi-strip kpi-strip-inline" style="padding:0; margin-bottom:14px;" id="previewKpis"></div>
+
+        <div id="prevTargetSigunguBar" class="alert alert-info hidden" style="margin-bottom:12px;"></div>
+
+        <div class="row-wrap" style="justify-content:space-between; margin-bottom:8px;">
+          <span class="muted" id="prevSampleMeta">변동 예정 샘플</span>
+          <div class="row-wrap" id="prevSampleFilterBar">
+            <button type="button" id="prevFilterAllBtn" class="btn btn-sm btn-primary">전체 샘플</button>
+            <button type="button" id="prevFilterDestructiveBtn" class="btn btn-sm hidden">삭제·카드해제 예정만</button>
+          </div>
+        </div>
 
         <div class="table-wrap" style="margin-bottom:16px;">
           <table>
@@ -237,6 +293,7 @@
             <h3 class="card-title" id="runChangesTitle">회차 변동 내역</h3>
             <button id="closeRunChangesBtn" class="btn btn-sm">닫기</button>
           </div>
+          <div class="row-wrap" id="runChangeTypeChips" style="margin-bottom:10px;"></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -251,6 +308,14 @@
               </thead>
               <tbody id="runChangesBody"></tbody>
             </table>
+          </div>
+          <div class="pagination">
+            <div class="row-wrap">
+              <button id="runChangesPrevBtn" class="btn btn-sm">이전</button>
+              <span id="runChangesPageInfo" class="muted">1 / 1</span>
+              <button id="runChangesNextBtn" class="btn btn-sm">다음</button>
+            </div>
+            <span class="muted">행을 클릭하면 매장 상세를 바로 열 수 있습니다.</span>
           </div>
         </div>
       </div>
@@ -292,27 +357,42 @@
           </select>
           <select id="stManualLocked">
             <option value="">수동보호 전체</option>
-            <option value="1">수동편집 보호만</option>
-            <option value="0">일반 매장만</option>
+            <option value="true">수동편집 보호만</option>
+            <option value="false">일반 매장만</option>
           </select>
         </div>
-        <div class="row-wrap" style="margin-bottom:12px;">
+        <div class="row-wrap" style="margin-bottom:10px;">
           <button id="stSearchBtn" class="btn btn-primary btn-sm">검색</button>
           <button id="stResetBtn" class="btn btn-sm">필터 초기화</button>
           <span class="muted" id="stTotalLabel">총 0건</span>
+        </div>
+        <div id="stActiveFilters" class="active-filter-chips hidden" style="margin-bottom:10px;"></div>
+
+        <div id="stBulkBar" class="bulk-bar hidden" style="margin-bottom:10px;">
+          <strong id="stBulkCount">0건 선택됨</strong>
+          <div class="row-wrap">
+            <button type="button" id="stBulkDeleteBtn" class="btn btn-danger btn-sm">일괄 삭제</button>
+            <button type="button" id="stBulkRestoreBtn" class="btn btn-accent btn-sm">일괄 복구</button>
+            <button type="button" id="stBulkLockBtn" class="btn btn-sm">수동보호 켜기</button>
+            <button type="button" id="stBulkUnlockBtn" class="btn btn-sm">수동보호 끄기</button>
+            <select id="stBulkCategorySelect" style="width:auto;"></select>
+            <button type="button" id="stBulkCategoryBtn" class="btn btn-sm">업종 일괄 변경</button>
+            <button type="button" id="stBulkClearBtn" class="btn btn-sm">선택 해제</button>
+          </div>
         </div>
 
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>시·군</th>
-                <th>상호명</th>
-                <th>대표업종</th>
+                <th style="width:36px;"><input type="checkbox" id="stSelectAll" aria-label="현재 페이지 전체 선택"></th>
+                <th class="sortable" data-sort="sigungu">시·군 <span class="sort-ind"></span></th>
+                <th class="sortable" data-sort="name">상호명 <span class="sort-ind"></span></th>
+                <th class="sortable" data-sort="category">대표업종 <span class="sort-ind"></span></th>
                 <th>지원 카드사</th>
                 <th>소재지</th>
-                <th>위치</th>
-                <th>상태</th>
+                <th class="sortable" data-sort="geocode">위치 <span class="sort-ind"></span></th>
+                <th class="sortable" data-sort="updatedAt">상태 / 수정일 <span class="sort-ind"></span></th>
               </tr>
             </thead>
             <tbody id="storesTableBody"></tbody>
@@ -348,7 +428,10 @@
         <div class="grid-3" style="margin-bottom:12px;">
           <input type="text" id="flQuery" placeholder="상호명·주소 검색">
           <select id="flSigungu"><option value="">전체 시·군</option></select>
-          <button id="flSearchBtn" class="btn btn-primary">조회</button>
+          <div class="row-wrap">
+            <button id="flSearchBtn" class="btn btn-primary">조회</button>
+            <button id="flResetBtn" class="btn">필터 초기화</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -429,6 +512,13 @@
           </div>
           <div class="row-wrap">
             <button type="submit" class="btn btn-primary">정책·공지 저장</button>
+            <span id="policyDirtyBadge" class="badge badge-warn hidden">저장되지 않은 변경 있음</span>
+          </div>
+          <div id="policyPublishAlert" class="alert alert-warn hidden">
+            <div class="row-wrap" style="justify-content:space-between;">
+              <span>정책·공지 설정이 저장되었습니다. 앱에 반영하려면 번들을 배포해 주세요.</span>
+              <button type="button" id="policyQuickPublishBtn" class="btn btn-primary btn-sm">지금 바로 앱 번들 배포</button>
+            </div>
           </div>
         </form>
       </div>
@@ -446,7 +536,14 @@
               <option value="WARN+">WARN 이상</option>
               <option value="ERROR">ERROR만</option>
             </select>
+            <select id="logLinesSelect" style="width:auto;" title="표시할 최근 로그 줄 수">
+              <option value="100">최근 100줄</option>
+              <option value="300" selected>최근 300줄</option>
+              <option value="1000">최근 1000줄</option>
+              <option value="2000">최근 2000줄</option>
+            </select>
             <input type="text" id="logKeyword" placeholder="키워드 필터" style="width:180px;">
+            <button id="logSearchBtn" class="btn btn-sm btn-primary">검색</button>
             <label class="checkbox-row">
               <input type="checkbox" id="logAutoFollow">
               <span>실시간 추적(3초)</span>
@@ -464,7 +561,10 @@
   <div id="drawerOverlay" class="overlay hidden">
     <aside class="drawer">
       <div class="card-header" style="margin-bottom:0;">
-        <h3 class="card-title" id="drTitle">사용처 상세</h3>
+        <div class="row-wrap">
+          <h3 class="card-title" id="drTitle">사용처 상세</h3>
+          <span id="drDirtyBadge" class="badge badge-warn hidden">미저장 변경</span>
+        </div>
         <div class="row-wrap drawer-nav">
           <button type="button" id="drPrevBtn" class="btn btn-sm" title="이전 매장">◀ 이전</button>
           <span id="drNavPos" class="muted"></span>
@@ -510,6 +610,12 @@
 
       <div class="stack-sm">
         <strong>위치 / 좌표 보정</strong>
+        <div id="drAddressChangedAlert" class="alert alert-warn hidden">
+          <div class="row-wrap" style="justify-content:space-between;">
+            <span>주소가 변경되어 기존 좌표가 초기화되었습니다.</span>
+            <button type="button" id="drQuickRegeocodeBtn" class="btn btn-primary btn-sm">지금 바로 재지오코딩</button>
+          </div>
+        </div>
         <div class="muted" id="drGeoInfo"></div>
         <div class="grid-2">
           <label class="field"><span>위도 (Latitude)</span><input type="number" step="0.0000001" id="drLat" placeholder="34.9506 (위도, 경도 붙여넣기 지원)"></label>

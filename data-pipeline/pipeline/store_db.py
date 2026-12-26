@@ -821,9 +821,10 @@ class CultureStoreDB:
         elif geocode_status == "failed":
             clauses.append("(s.latitude IS NULL OR s.longitude IS NULL)")
 
-        if manual_locked == "true":
+        ml_norm = str(manual_locked or "").strip().lower()
+        if ml_norm in ("true", "1"):
             clauses.append("s.is_manual_locked = 1")
-        elif manual_locked == "false":
+        elif ml_norm in ("false", "0"):
             clauses.append("s.is_manual_locked = 0")
 
         if q and q.strip():
@@ -838,6 +839,83 @@ class CultureStoreDB:
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where_sql, params
 
+    def bulk_update_stores(
+        self,
+        store_ids: list[str],
+        *,
+        action: str,
+        value: Any = None,
+    ) -> dict[str, Any]:
+        unique_ids = list(dict.fromkeys(str(s).strip() for s in store_ids if str(s).strip()))[:200]
+        if not unique_ids:
+            raise ValueError("일괄 처리할 매장을 1곳 이상 선택해 주세요.")
+        act = str(action or "").strip().lower()
+        if act not in ("delete", "restore", "set_lock", "set_category"):
+            raise ValueError(f"지원하지 않는 일괄 작업입니다: {action}")
+        if act == "set_category":
+            cat_val = str(value or "").strip()
+            if cat_val not in CATEGORY_BY_CODE:
+                raise ValueError(f"유효하지 않은 대표 업종 코드입니다: {cat_val}")
+
+        now = _now_kst_iso()
+        succeeded = 0
+        failed_items: list[dict[str, str]] = []
+
+        with self._lock, self._connect() as conn:
+            for sid in unique_ids:
+                row = conn.execute(
+                    "SELECT id, name, support_gwangju, support_nh FROM stores_master WHERE id = ?",
+                    (sid,),
+                ).fetchone()
+                if row is None:
+                    failed_items.append({"storeId": sid, "reason": "매장을 찾을 수 없습니다."})
+                    continue
+
+                if act == "delete":
+                    conn.execute(
+                        "UPDATE stores_master SET status = 'deleted', deleted_at = ?, last_updated_at = ? WHERE id = ?",
+                        (now, now, sid),
+                    )
+                elif act == "restore":
+                    gj = row["support_gwangju"]
+                    nh = row["support_nh"]
+                    if not gj and not nh:
+                        gj = 1
+                        nh = 1
+                    conn.execute(
+                        """
+                        UPDATE stores_master
+                        SET status = 'active', deleted_at = NULL,
+                            support_gwangju = ?, support_nh = ?, last_updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (gj, nh, now, sid),
+                    )
+                elif act == "set_lock":
+                    locked_int = 1 if bool(value) else 0
+                    conn.execute(
+                        "UPDATE stores_master SET is_manual_locked = ?, last_updated_at = ? WHERE id = ?",
+                        (locked_int, now, sid),
+                    )
+                elif act == "set_category":
+                    conn.execute(
+                        "UPDATE stores_master SET category = ?, last_updated_at = ? WHERE id = ?",
+                        (str(value).strip(), now, sid),
+                    )
+                succeeded += 1
+
+            if succeeded > 0:
+                pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + succeeded
+                self._set_setting(conn, "pending_changes_count", str(pending), now)
+
+        return {
+            "action": act,
+            "total": len(unique_ids),
+            "succeeded": succeeded,
+            "failed": len(failed_items),
+            "failedItems": failed_items,
+        }
+
     def list_stores(
         self,
         *,
@@ -848,6 +926,8 @@ class CultureStoreDB:
         status: str = "active",
         geocode_status: str = "",
         manual_locked: str = "",
+        sort_by: str = "",
+        sort_dir: str = "",
         page: int = 1,
         page_size: int = 50,
     ) -> dict[str, Any]:
@@ -862,6 +942,29 @@ class CultureStoreDB:
             geocode_status=geocode_status,
             manual_locked=manual_locked,
         )
+        sort_key = str(sort_by or "").strip()
+        raw_dir = str(sort_dir or "").strip().lower()
+        if sort_key == "sigungu":
+            direction = "DESC" if raw_dir == "desc" else "ASC"
+            order_sql = f"s.sigungu {direction}, s.name ASC"
+        elif sort_key == "name":
+            direction = "DESC" if raw_dir == "desc" else "ASC"
+            order_sql = f"s.name {direction}, s.sigungu ASC"
+        elif sort_key == "category":
+            direction = "DESC" if raw_dir == "desc" else "ASC"
+            order_sql = f"s.category {direction}, s.sigungu ASC, s.name ASC"
+        elif sort_key == "geocode":
+            direction = "DESC" if raw_dir == "desc" else "ASC"
+            order_sql = (
+                f"(CASE WHEN mc.store_id IS NOT NULL THEN 2 WHEN s.latitude IS NOT NULL THEN 1 ELSE 0 END) "
+                f"{direction}, s.sigungu ASC, s.name ASC"
+            )
+        elif sort_key == "updatedAt":
+            direction = "ASC" if raw_dir == "asc" else "DESC"
+            order_sql = f"s.last_updated_at {direction}, s.sigungu ASC, s.name ASC"
+        else:
+            order_sql = "s.status ASC, s.last_updated_at DESC, s.sigungu ASC, s.name ASC"
+
         offset = (page - 1) * page_size
         with self._lock, self._connect() as conn:
             total = conn.execute(
@@ -875,7 +978,7 @@ class CultureStoreDB:
                 FROM stores_master s
                 LEFT JOIN manual_coordinates mc ON mc.store_id = s.id
                 {where_sql}
-                ORDER BY s.status ASC, s.last_updated_at DESC, s.sigungu ASC, s.name ASC
+                ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
                 [*params, page_size, offset],
@@ -1029,7 +1132,7 @@ class CultureStoreDB:
         clauses = ["s.status = 'active'", "(s.latitude IS NULL OR s.longitude IS NULL)"]
         params: list[Any] = []
         if reason_code:
-            clauses.append("COALESCE(s.geocode_fail_reason_code, 'no_result') = ?")
+            clauses.append("COALESCE(NULLIF(s.geocode_fail_reason_code, ''), 'pending') = ?")
             params.append(reason_code)
         if sigungu:
             clauses.append("s.sigungu = ?")

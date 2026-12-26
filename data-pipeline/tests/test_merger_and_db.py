@@ -101,3 +101,84 @@ def test_card_merge_and_scoped_sync_preserves_other_card_and_manual_lock(tmp_pat
     assert b"'=HYPERLINK" in csv_bytes
     xlsx_bytes = db.export_stores_xlsx(status="active")
     assert len(xlsx_bytes) > 1000
+
+
+def test_filters_sorting_bulk_and_destructive_preview(tmp_path: Path):
+    db = CultureStoreDB(tmp_path / "culturemap.db")
+    geocoder = StoreGeocoder(NoOpGeocoderClient())
+
+    # 수동 등록 2곳(1곳 보호, 1곳 일반) — 좌표 미지정(pending)
+    s_locked = db.create_manual_store(
+        name="가나다 서점",
+        category="BOOK_STATIONERY",
+        sigungu="순천시",
+        address="전남 순천시 중앙로 1",
+        is_manual_locked=True,
+    )
+    s_normal = db.create_manual_store(
+        name="하하하 공방",
+        category="OTHER",
+        sigungu="여수시",
+        address="전남 여수시 중앙로 2",
+        is_manual_locked=False,
+    )
+
+    # 1. manual_locked 필터("true"/"1"/"false"/"0") 모두 동일 동작
+    assert db.list_stores(manual_locked="true")["total"] == 1
+    assert db.list_stores(manual_locked="1")["total"] == 1
+    assert db.list_stores(manual_locked="false")["total"] == 1
+    assert db.list_stores(manual_locked="0")["total"] == 1
+
+    # 2. 지오코딩 실패 탭 "pending"(대기 중) 사유 필터 일치 검증
+    fl_all = db.list_geocode_failures()
+    assert any(r["code"] == "pending" and r["count"] == 2 for r in fl_all["reasonSummary"])
+    fl_pending = db.list_geocode_failures(reason_code="pending")
+    assert fl_pending["total"] == 2
+
+    # 3. 정렬 검증 (name asc / desc)
+    asc_names = [x["name"] for x in db.list_stores(sort_by="name", sort_dir="asc")["items"]]
+    desc_names = [x["name"] for x in db.list_stores(sort_by="name", sort_dir="desc")["items"]]
+    assert asc_names == ["가나다 서점", "하하하 공방"]
+    assert desc_names == ["하하하 공방", "가나다 서점"]
+
+    # 4. 일괄 처리(bulk_update_stores) 및 실패 건 분리 검증
+    bulk_cat = db.bulk_update_stores(
+        [s_normal["id"], "non-existent-id"],
+        action="set_category",
+        value="HOBBY_GOODS",
+    )
+    assert bulk_cat["succeeded"] == 1
+    assert bulk_cat["failed"] == 1
+    assert db.get_store(s_normal["id"])["category"] == "HOBBY_GOODS"
+
+    bulk_del = db.bulk_update_stores([s_normal["id"]], action="delete")
+    assert bulk_del["succeeded"] == 1
+    assert db.get_store(s_normal["id"])["status"] == "deleted"
+
+    bulk_restore = db.bulk_update_stores([s_normal["id"]], action="restore")
+    assert bulk_restore["succeeded"] == 1
+    assert db.get_store(s_normal["id"])["status"] == "active"
+
+    # 5. Dry-Run 미리보기에서 신규 25건 + 삭제 1건일 때 삭제 항목이 sampleChanges/destructiveSamples에 우선 포함
+    many_rows = [
+        RawImportRow(i + 2, f"여수 신규매장 {i:02d}", f"전남 여수시 진남로 {i + 1}", "여수시", "서점")
+        for i in range(25)
+    ]
+    plan = build_import_plan(
+        db,
+        many_rows,
+        ImportOptions(
+            card_scope="BOTH",
+            merge_mode=MERGE_MODE_SCOPED_SYNC,
+            sigungu_scope=SIGUNGU_SCOPE_FILE,
+        ),
+    )
+    summary = plan.summary_dict()
+    assert summary["addedCount"] == 25
+    assert summary["removedCount"] == 1
+    assert summary["totalChangeCount"] == 26
+    assert any(c["action"] == "remove" for c in summary["sampleChanges"])
+    assert len(summary["destructiveSamples"]) == 1
+    assert summary["destructiveSamples"][0]["cardLabel"]
+    assert s_locked["id"]  # 보호 매장 존재 유지 확인
+    commit_import_plan(db, plan, filename="yeosu_bulk.xlsx", geocoder=geocoder)

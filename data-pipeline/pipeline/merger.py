@@ -89,6 +89,34 @@ class ImportPlan:
 
     def summary_dict(self) -> dict[str, Any]:
         counts = Counter(a.action for a in self.actions)
+        non_skip = [a for a in self.actions if a.action != "skip"]
+        destructive = [a for a in non_skip if a.action in ("remove", "card_strip")]
+        normal = [a for a in non_skip if a.action not in ("remove", "card_strip")]
+
+        def _serialize_change(a: PlannedStoreAction) -> dict[str, Any]:
+            return {
+                "action": a.action,
+                "storeId": a.store_id,
+                "sigungu": a.store.sigungu,
+                "name": a.store.name,
+                "category": a.store.category,
+                "categoryName": CATEGORY_BY_CODE[a.store.category].display_name
+                if a.store.category in CATEGORY_BY_CODE
+                else a.store.category,
+                "rawCategory": a.store.raw_category,
+                "address": a.store.address,
+                "cardTypes": a.store.card_types,
+                "cardLabel": _card_summary_text(
+                    a.store.support_gwangju, a.store.support_nh
+                ),
+                "detail": a.detail,
+            }
+
+        dest_take = destructive[:10]
+        norm_take = normal[: max(0, 20 - len(dest_take))]
+        sample_changes = [_serialize_change(a) for a in (dest_take + norm_take)]
+        destructive_samples = [_serialize_change(a) for a in destructive[:20]]
+
         return {
             "incomingUniqueCount": self.incoming_unique_count,
             "duplicateInFileCount": self.duplicate_in_file_count,
@@ -101,6 +129,7 @@ class ImportPlan:
             "skippedCount": counts["skip"],
             "removedCount": counts["remove"],
             "cardStrippedCount": counts["card_strip"],
+            "totalChangeCount": len(non_skip),
             "needsGeocodeCount": sum(1 for a in self.actions if a.needs_geocode),
             "sigunguCounts": self.sigungu_counts,
             "categoryCounts": [
@@ -115,24 +144,8 @@ class ImportPlan:
                     self.category_counts.items(), key=lambda x: (-x[1], x[0])
                 )
             ],
-            "sampleChanges": [
-                {
-                    "action": a.action,
-                    "storeId": a.store_id,
-                    "sigungu": a.store.sigungu,
-                    "name": a.store.name,
-                    "category": a.store.category,
-                    "categoryName": CATEGORY_BY_CODE[a.store.category].display_name
-                    if a.store.category in CATEGORY_BY_CODE
-                    else a.store.category,
-                    "rawCategory": a.store.raw_category,
-                    "address": a.store.address,
-                    "cardTypes": a.store.card_types,
-                    "detail": a.detail,
-                }
-                for a in self.actions
-                if a.action != "skip"
-            ][:20],
+            "sampleChanges": sample_changes,
+            "destructiveSamples": destructive_samples,
         }
 
 
