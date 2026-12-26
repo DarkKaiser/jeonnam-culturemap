@@ -10,6 +10,7 @@ import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
 import com.darkkaiser.jeonnamculturemap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamculturemap.domain.model.MapVisualStyle
+import com.darkkaiser.jeonnamculturemap.domain.model.TravelMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -29,6 +30,7 @@ class AppPreferencesStore @Inject constructor(
         val EXTERNAL_MAP = stringPreferencesKey("external_map")
         val MAP_VISUAL_STYLE = stringPreferencesKey("map_visual_style")
         val CARD_ISSUER_FILTER = stringPreferencesKey("card_issuer_filter")
+        val TRAVEL_MODE = stringPreferencesKey("travel_mode")
     }
 
     val themeModeFlow: Flow<AppThemeMode> = context.appPrefsDataStore.data.map { prefs ->
@@ -47,6 +49,10 @@ class AppPreferencesStore @Inject constructor(
         CardIssuerFilter.fromCode(prefs[Keys.CARD_ISSUER_FILTER])
     }
 
+    val travelModeFlow: Flow<TravelMode> = context.appPrefsDataStore.data.map { prefs ->
+        TravelMode.fromCode(prefs[Keys.TRAVEL_MODE])
+    }
+
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.appPrefsDataStore.edit { it[Keys.THEME_MODE] = mode.code }
     }
@@ -61,5 +67,9 @@ class AppPreferencesStore @Inject constructor(
 
     suspend fun setCardIssuerFilter(filter: CardIssuerFilter) {
         context.appPrefsDataStore.edit { it[Keys.CARD_ISSUER_FILTER] = filter.code }
+    }
+
+    suspend fun setTravelMode(mode: TravelMode) {
+        context.appPrefsDataStore.edit { it[Keys.TRAVEL_MODE] = mode.code }
     }
 }

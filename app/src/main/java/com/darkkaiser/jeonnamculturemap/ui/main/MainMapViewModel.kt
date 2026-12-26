@@ -7,6 +7,7 @@ import com.darkkaiser.jeonnamculturemap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamculturemap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamculturemap.data.sync.SyncResult
 import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
+import com.darkkaiser.jeonnamculturemap.domain.model.BookmarkSortOption
 import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
 import com.darkkaiser.jeonnamculturemap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamculturemap.domain.model.ExternalMapPreference
@@ -21,6 +22,7 @@ import com.darkkaiser.jeonnamculturemap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamculturemap.domain.model.SortOption
 import com.darkkaiser.jeonnamculturemap.domain.model.Store
 import com.darkkaiser.jeonnamculturemap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamculturemap.domain.model.TravelMode
 import com.darkkaiser.jeonnamculturemap.domain.repository.StoreRepository
 import com.darkkaiser.jeonnamculturemap.domain.util.ClusterItem
 import com.darkkaiser.jeonnamculturemap.domain.util.DistanceCalculator
@@ -44,6 +46,12 @@ import javax.inject.Inject
 
 data class CameraMoveCommand(
     val id: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val zoom: Double,
+)
+
+data class CameraPositionState(
     val latitude: Double,
     val longitude: Double,
     val zoom: Double,
@@ -89,6 +97,9 @@ class MainMapViewModel @Inject constructor(
 
     private val _bounds = MutableStateFlow(GeoBounds.JEONNAM_DEFAULT)
     private val _zoom = MutableStateFlow(JeonnamSigungu.DEFAULT_ZOOM)
+    private val _lastCameraPosition = MutableStateFlow<CameraPositionState?>(null)
+    val lastCameraPosition: StateFlow<CameraPositionState?> = _lastCameraPosition.asStateFlow()
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -107,11 +118,26 @@ class MainMapViewModel @Inject constructor(
     private val _sortOption = MutableStateFlow(SortOption.DISTANCE)
     val sortOption: StateFlow<SortOption> = _sortOption.asStateFlow()
 
+    private val _bookmarkSortOption = MutableStateFlow(BookmarkSortOption.RECENT)
+    val bookmarkSortOption: StateFlow<BookmarkSortOption> = _bookmarkSortOption.asStateFlow()
+
     private val _userLocation = MutableStateFlow<LatLngPoint?>(null)
     val userLocation: StateFlow<LatLngPoint?> = _userLocation.asStateFlow()
 
-    private val _selectedStore = MutableStateFlow<Store?>(null)
-    val selectedStore: StateFlow<Store?> = _selectedStore.asStateFlow()
+    private val _previewStore = MutableStateFlow<Store?>(null)
+    val previewStore: StateFlow<Store?> = combine(_previewStore, _userLocation) { store, loc ->
+        store?.withDistanceFrom(loc)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _detailStore = MutableStateFlow<Store?>(null)
+    val selectedStore: StateFlow<Store?> = combine(_detailStore, _userLocation) { store, loc ->
+        store?.withDistanceFrom(loc)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** 지도 위 강조 핀으로 표시할 매장(상세 시트 우선, 없으면 하단 프리뷰 카드 매장) */
+    val highlightedStore: StateFlow<Store?> = combine(selectedStore, previewStore) { detail, preview ->
+        detail ?: preview
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _selectedBuildingGroup = MutableStateFlow<SameLocationGroup?>(null)
     val selectedBuildingGroup: StateFlow<SameLocationGroup?> = _selectedBuildingGroup.asStateFlow()
@@ -122,7 +148,22 @@ class MainMapViewModel @Inject constructor(
     private val _pendingZoomCommand = MutableStateFlow<ZoomStepCommand?>(null)
     val pendingZoomCommand: StateFlow<ZoomStepCommand?> = _pendingZoomCommand.asStateFlow()
 
-    val cardIssuer: StateFlow<CardIssuerFilter> = prefs.cardIssuerFilterFlow.stateIn(
+    /** 메뉴에서 영구 설정한 '내 발급 카드사 기본 필터' */
+    val defaultCardIssuer: StateFlow<CardIssuerFilter> = prefs.cardIssuerFilterFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        CardIssuerFilter.ALL,
+    )
+
+    /** 지도·검색에서 일시적으로 변경한 카드사 필터(null이면 defaultCardIssuer 사용) */
+    private val _cardIssuerOverride = MutableStateFlow<CardIssuerFilter?>(null)
+
+    val cardIssuer: StateFlow<CardIssuerFilter> = combine(
+        defaultCardIssuer,
+        _cardIssuerOverride,
+    ) { defaultIssuer, overrideIssuer ->
+        overrideIssuer ?: defaultIssuer
+    }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         CardIssuerFilter.ALL,
@@ -146,6 +187,12 @@ class MainMapViewModel @Inject constructor(
         MapVisualStyle.NORMAL,
     )
 
+    val travelMode: StateFlow<TravelMode> = prefs.travelModeFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        TravelMode.CAR,
+    )
+
     val datasetStats: StateFlow<DatasetStats> = repository.observeDatasetStats().stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -164,7 +211,20 @@ class MainMapViewModel @Inject constructor(
         PolicyInfo(),
     )
 
-    val bookmarkedStores: StateFlow<List<Store>> = repository.observeBookmarkedStores().stateIn(
+    val bookmarkedStores: StateFlow<List<Store>> = combine(
+        repository.observeBookmarkedStores(),
+        _userLocation,
+        _bookmarkSortOption,
+    ) { stores, loc, sort ->
+        val withDist = if (loc != null) stores.map { it.withDistanceFrom(loc) } else stores
+        when (sort) {
+            BookmarkSortOption.RECENT -> withDist
+            BookmarkSortOption.DISTANCE -> withDist.sortedWith(
+                compareBy<Store> { it.distanceMeters ?: Double.MAX_VALUE }.thenBy { it.name },
+            )
+            BookmarkSortOption.NAME -> withDist.sortedBy { it.name }
+        }
+    }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList(),
@@ -387,9 +447,12 @@ class MainMapViewModel @Inject constructor(
         }
     }
 
-    fun onCameraIdle(bounds: GeoBounds, zoom: Double) {
+    fun onCameraIdle(bounds: GeoBounds, zoom: Double, center: LatLngPoint? = null) {
         _bounds.value = bounds
         _zoom.value = zoom
+        if (center != null) {
+            _lastCameraPosition.value = CameraPositionState(center.latitude, center.longitude, zoom)
+        }
     }
 
     fun onSearchQueryChange(query: String) {
@@ -437,7 +500,7 @@ class MainMapViewModel @Inject constructor(
         _selectedSigungu.value = null
         _onlyBookmarked.value = false
         _onlyUngeocoded.value = false
-        selectCardIssuer(CardIssuerFilter.ALL)
+        _cardIssuerOverride.value = null
     }
 
     fun moveToJeonnamOverview() {
@@ -455,7 +518,14 @@ class MainMapViewModel @Inject constructor(
         }
     }
 
+    /** 지도/검색 상단 칩에서 일시적으로 카드사 필터 전환(영구 기본 설정은 보존) */
     fun selectCardIssuer(filter: CardIssuerFilter) {
+        _cardIssuerOverride.value = if (filter == defaultCardIssuer.value) null else filter
+    }
+
+    /** 메뉴에서 '내 발급 카드사 기본 필터'를 영구 저장 */
+    fun setDefaultCardIssuer(filter: CardIssuerFilter) {
+        _cardIssuerOverride.value = null
         viewModelScope.launch { prefs.setCardIssuerFilter(filter) }
     }
 
@@ -465,6 +535,10 @@ class MainMapViewModel @Inject constructor(
 
     fun setExternalMapPreference(pref: ExternalMapPreference) {
         viewModelScope.launch { prefs.setExternalMapPreference(pref) }
+    }
+
+    fun setTravelMode(mode: TravelMode) {
+        viewModelScope.launch { prefs.setTravelMode(mode) }
     }
 
     fun toggleMapVisualStyle() {
@@ -480,16 +554,39 @@ class MainMapViewModel @Inject constructor(
         _sortOption.value = option
     }
 
+    fun setBookmarkSortOption(option: BookmarkSortOption) {
+        _bookmarkSortOption.value = option
+    }
+
     fun updateUserLocation(lat: Double, lng: Double, moveCamera: Boolean = false) {
         _userLocation.value = LatLngPoint(lat, lng)
         if (moveCamera) moveCameraTo(lat, lng, 15.0)
     }
 
-    fun selectStore(store: Store?, moveCamera: Boolean = false) {
-        _selectedStore.value = store
+    /** 지도 핀 탭 시 하단 컴팩트 프리뷰 카드로 선택 */
+    fun selectPreviewStore(store: Store?, moveCamera: Boolean = false) {
+        _previewStore.value = store
         if (store != null && moveCamera && store.latitude != null && store.longitude != null) {
             moveCameraTo(store.latitude, store.longitude, 16.0)
         }
+    }
+
+    /** 상세 바텀시트 열기(null 전달 시 닫기) */
+    fun selectStore(store: Store?, moveCamera: Boolean = false) {
+        _detailStore.value = store
+        if (store != null) {
+            if (store.hasLocation) {
+                _previewStore.value = store
+            }
+            if (moveCamera && store.latitude != null && store.longitude != null) {
+                moveCameraTo(store.latitude, store.longitude, 16.0)
+            }
+        }
+    }
+
+    fun clearMapSelection() {
+        _previewStore.value = null
+        _detailStore.value = null
     }
 
     fun selectBuildingGroup(group: SameLocationGroup?) {
@@ -499,8 +596,11 @@ class MainMapViewModel @Inject constructor(
     fun toggleBookmark(storeId: String, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             val nowBookmarked = repository.toggleBookmark(storeId)
-            _selectedStore.value?.let { cur ->
-                if (cur.id == storeId) _selectedStore.value = cur.copy(isBookmarked = nowBookmarked)
+            _detailStore.value?.let { cur ->
+                if (cur.id == storeId) _detailStore.value = cur.copy(isBookmarked = nowBookmarked)
+            }
+            _previewStore.value?.let { cur ->
+                if (cur.id == storeId) _previewStore.value = cur.copy(isBookmarked = nowBookmarked)
             }
             _selectedBuildingGroup.value?.let { group ->
                 if (group.stores.any { it.id == storeId }) {
@@ -513,6 +613,12 @@ class MainMapViewModel @Inject constructor(
             }
             onResult?.invoke(nowBookmarked)
         }
+    }
+
+    private fun Store.withDistanceFrom(loc: LatLngPoint?): Store {
+        if (loc == null || latitude == null || longitude == null) return this
+        val d = DistanceCalculator.distanceMeters(loc.latitude, loc.longitude, latitude, longitude)
+        return copy(distanceMeters = d)
     }
 
     fun saveStoreNote(storeId: String, note: String) {

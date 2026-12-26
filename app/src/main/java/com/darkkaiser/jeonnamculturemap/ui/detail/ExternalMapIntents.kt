@@ -31,15 +31,26 @@ object ExternalMapIntents {
         }
     }
 
-    fun dialPhone(context: Context, phone: String) {
+    fun dialPhone(
+        context: Context,
+        phone: String,
+        onError: ((String) -> Unit)? = null,
+    ) {
         val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(phone)}"))
         runCatching { context.startActivity(intent) }
+            .onFailure { notifyError(context, "전화 앱을 열 수 없습니다.", onError) }
     }
 
-    fun openWebUrl(context: Context, url: String) {
+    fun openWebUrl(
+        context: Context,
+        url: String,
+        onError: ((String) -> Unit)? = null,
+    ) {
         if (url.isBlank()) return
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            notifyError(context, "페이지를 열 수 있는 브라우저 앱이 없습니다.", onError)
         }
     }
 
@@ -57,15 +68,16 @@ object ExternalMapIntents {
         store: Store,
         preference: ExternalMapPreference,
         travelMode: TravelMode = TravelMode.CAR,
+        onError: ((String) -> Unit)? = null,
     ) {
         when (preference) {
-            ExternalMapPreference.KAKAO -> openKakaoDirections(context, store, travelMode)
-            ExternalMapPreference.NAVER -> openNaverDirections(context, store, travelMode)
+            ExternalMapPreference.KAKAO -> openKakaoDirections(context, store, travelMode, onError)
+            ExternalMapPreference.NAVER -> openNaverDirections(context, store, travelMode, onError)
             ExternalMapPreference.BOTH -> {
                 if (isKakaoMapInstalled(context)) {
-                    openKakaoDirections(context, store, travelMode)
+                    openKakaoDirections(context, store, travelMode, onError)
                 } else {
-                    openNaverDirections(context, store, travelMode)
+                    openNaverDirections(context, store, travelMode, onError)
                 }
             }
         }
@@ -75,6 +87,7 @@ object ExternalMapIntents {
         context: Context,
         store: Store,
         travelMode: TravelMode = TravelMode.CAR,
+        onError: ((String) -> Unit)? = null,
     ) {
         val lat = store.latitude ?: return
         val lng = store.longitude ?: return
@@ -83,13 +96,14 @@ object ExternalMapIntents {
             "nmap://route/${travelMode.naverPath}?dlat=$lat&dlng=$lng&dname=$encodedName&appname=${context.packageName}",
         )
         val webUri = Uri.parse("https://map.naver.com/p/search/$encodedName")
-        launchWithFallback(context, appUri, webUri)
+        launchWithFallback(context, appUri, webUri, onError)
     }
 
     fun openKakaoDirections(
         context: Context,
         store: Store,
         travelMode: TravelMode = TravelMode.CAR,
+        onError: ((String) -> Unit)? = null,
     ) {
         val lat = store.latitude ?: return
         val lng = store.longitude ?: return
@@ -97,19 +111,42 @@ object ExternalMapIntents {
         val encodedName = Uri.encode(safeName)
         val appUri = Uri.parse("kakaomap://route?ep=$lat,$lng&by=${travelMode.kakaoBy}")
         val webUri = Uri.parse("https://map.kakao.com/link/to/$encodedName,$lat,$lng")
-        launchWithFallback(context, appUri, webUri)
+        launchWithFallback(context, appUri, webUri, onError)
     }
 
-    fun openKakaoPlaceSearch(context: Context, store: Store) {
+    fun openKakaoPlaceSearch(
+        context: Context,
+        store: Store,
+        onError: ((String) -> Unit)? = null,
+    ) {
         val keyword = Uri.encode("${store.sigungu} ${store.name}")
         launchWithFallback(
             context,
             Uri.parse("kakaomap://search?q=$keyword"),
             Uri.parse("https://map.kakao.com/link/search/$keyword"),
+            onError,
         )
     }
 
-    fun shareStore(context: Context, store: Store) {
+    fun openNaverPlaceSearch(
+        context: Context,
+        store: Store,
+        onError: ((String) -> Unit)? = null,
+    ) {
+        val keyword = Uri.encode("${store.sigungu} ${store.name}")
+        launchWithFallback(
+            context,
+            Uri.parse("nmap://search?query=$keyword&appname=${context.packageName}"),
+            Uri.parse("https://map.naver.com/p/search/$keyword"),
+            onError,
+        )
+    }
+
+    fun shareStore(
+        context: Context,
+        store: Store,
+        onError: ((String) -> Unit)? = null,
+    ) {
         val mapLink = if (store.latitude != null && store.longitude != null) {
             val safeName = store.name.replace(",", " ").trim()
             "https://map.kakao.com/link/map/${Uri.encode(safeName)},${store.latitude},${store.longitude}"
@@ -131,15 +168,33 @@ object ExternalMapIntents {
             putExtra(Intent.EXTRA_TEXT, shareText)
         }
         runCatching { context.startActivity(Intent.createChooser(intent, "사용처 정보 공유")) }
+            .onFailure { notifyError(context, "공유할 수 있는 앱을 찾지 못했습니다.", onError) }
     }
 
-    private fun launchWithFallback(context: Context, primaryUri: Uri, fallbackWebUri: Uri) {
+    private fun launchWithFallback(
+        context: Context,
+        primaryUri: Uri,
+        fallbackWebUri: Uri,
+        onError: ((String) -> Unit)? = null,
+    ) {
         val appIntent = Intent(Intent.ACTION_VIEW, primaryUri)
         if (appIntent.resolveActivity(context.packageManager) != null) {
             runCatching { context.startActivity(appIntent) }
-                .onFailure { openWebUrl(context, fallbackWebUri.toString()) }
+                .onFailure { openWebUrl(context, fallbackWebUri.toString(), onError) }
         } else {
-            openWebUrl(context, fallbackWebUri.toString())
+            openWebUrl(context, fallbackWebUri.toString(), onError)
+        }
+    }
+
+    private fun notifyError(
+        context: Context,
+        message: String,
+        onError: ((String) -> Unit)?,
+    ) {
+        if (onError != null) {
+            onError(message)
+        } else {
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
 }

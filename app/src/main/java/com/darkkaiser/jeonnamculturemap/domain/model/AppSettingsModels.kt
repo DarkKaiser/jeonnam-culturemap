@@ -33,11 +33,31 @@ enum class ExternalMapPreference(
 }
 
 enum class TravelMode(
+    val code: String,
     val label: String,
     val naverPath: String,
     val kakaoBy: String,
 ) {
-    CAR("자동차", "car", "CAR"),
-    PUBLIC_TRANSIT("대중교통", "public", "PUBLICTRANSIT"),
-    WALK("도보", "walk", "FOOT"),
+    CAR("CAR", "자동차", "car", "CAR"),
+    PUBLIC_TRANSIT("PUBLIC_TRANSIT", "대중교통", "public", "PUBLICTRANSIT"),
+    WALK("WALK", "도보", "walk", "FOOT");
+
+    companion object {
+        fun fromCode(code: String?): TravelMode {
+            if (code.isNullOrBlank()) return CAR
+            return entries.firstOrNull { it.code.equals(code.trim(), ignoreCase = true) } ?: CAR
+        }
+    }
+}
+
+enum class BookmarkSortOption(val label: String) {
+    RECENT("최근 저장순"),
+    DISTANCE("가까운 순"),
+    NAME("이름 순");
+
+    fun next(): BookmarkSortOption = when (this) {
+        RECENT -> DISTANCE
+        DISTANCE -> NAME
+        NAME -> RECENT
+    }
 }

@@ -6,11 +6,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.FilledTonalButton
@@ -53,13 +53,13 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
 import com.darkkaiser.jeonnamculturemap.domain.model.Store
 import com.darkkaiser.jeonnamculturemap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamculturemap.ui.common.StoreRowItem
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchOverlayScreen(
     query: String,
@@ -243,47 +243,7 @@ fun SearchOverlayScreen(
                 }
             }
 
-            if (query.isBlank() && recentSearches.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("최근 검색어", style = MaterialTheme.typography.labelLarge)
-                    TextButton(onClick = onClearRecent) { Text("전체 삭제") }
-                }
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    recentSearches.forEach { term ->
-                        InputChip(
-                            selected = false,
-                            onClick = {
-                                onSelectRecent(term)
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                            },
-                            label = { Text(term) },
-                            trailingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "$term 삭제",
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clickable { onDeleteRecent(term) },
-                                )
-                            },
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+            val showRecentSection = query.isBlank() && recentSearches.isNotEmpty()
 
             // 결과 요약 헤더
             Row(
@@ -315,7 +275,7 @@ fun SearchOverlayScreen(
 
             HorizontalDivider()
 
-            if (results.isEmpty()) {
+            if (results.isEmpty() && !showRecentSection) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -363,17 +323,103 @@ fun SearchOverlayScreen(
                         .navigationBarsPadding(),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
-                    items(results, key = { it.id }) { store ->
-                        StoreRowItem(
-                            store = store,
-                            note = storeNotes[store.id],
-                            onClick = {
-                                keyboardController?.hide()
-                                onSelectStore(store)
-                            },
-                            onToggleBookmark = { onToggleBookmark(store.id) },
-                        )
-                        HorizontalDivider()
+                    if (showRecentSection) {
+                        item(key = "recent_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("최근 검색어", style = MaterialTheme.typography.labelLarge)
+                                TextButton(onClick = onClearRecent) { Text("전체 삭제") }
+                            }
+                        }
+                        items(recentSearches, key = { "recent:$it" }) { term ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable {
+                                        onSelectRecent(term)
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
+                                    }
+                                    .padding(start = 16.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = term,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = { onDeleteRecent(term) }) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "$term 삭제",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                        item(key = "recent_divider") {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        }
+                    }
+
+                    if (results.isEmpty()) {
+                        item(key = "empty_results") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SearchOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(44.dp),
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = "조건에 맞는 사용처가 없습니다",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                )
+                                if (hasAnyFilterOrQuery) {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    FilledTonalButton(onClick = onResetFilters) {
+                                        Text("검색어 및 필터 초기화")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(results, key = { it.id }) { store ->
+                            StoreRowItem(
+                                store = store,
+                                note = storeNotes[store.id],
+                                onClick = {
+                                    keyboardController?.hide()
+                                    onSelectStore(store)
+                                },
+                                onToggleBookmark = { onToggleBookmark(store.id) },
+                            )
+                            HorizontalDivider()
+                        }
                     }
                 }
             }

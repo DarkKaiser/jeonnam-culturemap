@@ -1,7 +1,10 @@
 package com.darkkaiser.jeonnamculturemap.ui.menu
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -9,29 +12,43 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.darkkaiser.jeonnamculturemap.domain.model.BookmarkSortOption
 import com.darkkaiser.jeonnamculturemap.domain.model.Store
 import com.darkkaiser.jeonnamculturemap.ui.common.StoreRowItem
 import kotlinx.coroutines.launch
@@ -41,11 +58,18 @@ import kotlinx.coroutines.launch
 fun BookmarksSheet(
     stores: List<Store>,
     storeNotes: Map<String, String>,
+    sortOption: BookmarkSortOption,
+    hasUserLocation: Boolean,
+    onChangeSortOption: (BookmarkSortOption) -> Unit,
+    onRequestLocation: () -> Unit,
     onSelectStore: (Store) -> Unit,
     onToggleBookmark: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+    val showScrollToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
+    val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.72f).dp
     val scope = rememberCoroutineScope()
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -59,12 +83,70 @@ fun BookmarksSheet(
                     .fillMaxWidth()
                     .padding(bottom = 20.dp),
             ) {
-                Text(
-                    text = "즐겨찾기 사용처 (${stores.size}곳)",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "즐겨찾기 사용처 (${stores.size}곳)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (stores.size > 1) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = { onChangeSortOption(sortOption.next()) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SwapVert,
+                                contentDescription = "정렬 변경",
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(sortOption.label, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+
+                if (sortOption == BookmarkSortOption.DISTANCE && !hasUserLocation && stores.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.MyLocation,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "내 위치를 켜면 가까운 순으로 정렬됩니다.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRequestLocation) {
+                                Text("내 위치 켜기")
+                            }
+                        }
+                    }
+                }
+
                 HorizontalDivider()
                 if (stores.isEmpty()) {
                     Column(
@@ -99,28 +181,42 @@ fun BookmarksSheet(
                         }
                     }
                 } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 460.dp)) {
-                        items(stores, key = { it.id }) { store ->
-                            StoreRowItem(
-                                store = store,
-                                note = storeNotes[store.id],
-                                onClick = { onSelectStore(store) },
-                                onToggleBookmark = {
-                                    onToggleBookmark(store.id)
-                                    scope.launch {
-                                        snackbarHostState.currentSnackbarData?.dismiss()
-                                        val result = snackbarHostState.showSnackbar(
-                                            message = "'${store.name}' 즐겨찾기를 해제했습니다.",
-                                            actionLabel = "실행 취소",
-                                            duration = SnackbarDuration.Short,
-                                        )
-                                        if (result == SnackbarResult.ActionPerformed) {
-                                            onToggleBookmark(store.id)
+                    Box(modifier = Modifier.fillMaxWidth().heightIn(max = maxListHeight)) {
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
+                            items(stores, key = { it.id }) { store ->
+                                StoreRowItem(
+                                    store = store,
+                                    note = storeNotes[store.id],
+                                    onClick = { onSelectStore(store) },
+                                    onToggleBookmark = {
+                                        onToggleBookmark(store.id)
+                                        scope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = "'${store.name}' 즐겨찾기를 해제했습니다.",
+                                                actionLabel = "실행 취소",
+                                                duration = SnackbarDuration.Short,
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                onToggleBookmark(store.id)
+                                            }
                                         }
-                                    }
-                                },
-                            )
-                            HorizontalDivider()
+                                    },
+                                )
+                                HorizontalDivider()
+                            }
+                        }
+                        if (showScrollToTop) {
+                            SmallFloatingActionButton(
+                                onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(16.dp),
+                            ) {
+                                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "맨 위로 이동")
+                            }
                         }
                     }
                 }

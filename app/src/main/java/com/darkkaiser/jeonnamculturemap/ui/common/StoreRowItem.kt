@@ -112,7 +112,7 @@ fun StoreRowItem(
         IconButton(onClick = onToggleBookmark) {
             Icon(
                 imageVector = if (store.isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                contentDescription = "즐겨찾기",
+                contentDescription = if (store.isBookmarked) "즐겨찾기 해제" else "즐겨찾기 추가",
                 tint = if (store.isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp),
             )

@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +26,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -57,6 +60,7 @@ import com.darkkaiser.jeonnamculturemap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamculturemap.domain.model.Store
 import com.darkkaiser.jeonnamculturemap.domain.util.ClusterItem
 import com.darkkaiser.jeonnamculturemap.ui.main.CameraMoveCommand
+import com.darkkaiser.jeonnamculturemap.ui.main.CameraPositionState
 import com.darkkaiser.jeonnamculturemap.ui.main.ZoomStepCommand
 import com.kakao.vectormap.KakaoMap
 import com.kakao.vectormap.KakaoMapReadyCallback
@@ -82,11 +86,12 @@ fun KakaoMapContainer(
     clusterItems: List<ClusterItem>? = null,
     selectedStore: Store?,
     userLocation: LatLngPoint?,
+    initialCameraPosition: CameraPositionState? = null,
     pendingCameraCommand: CameraMoveCommand?,
     onCameraCommandConsumed: (Long) -> Unit,
     pendingZoomCommand: ZoomStepCommand?,
     onZoomCommandConsumed: (Long) -> Unit,
-    onCameraIdle: (GeoBounds, Double) -> Unit,
+    onCameraIdle: (GeoBounds, Double, LatLngPoint) -> Unit,
     onSigunguBadgeClick: (SigunguAggregate) -> Unit,
     onStorePinClick: (Store) -> Unit,
     onBuildingGroupClick: (SameLocationGroup) -> Unit,
@@ -101,7 +106,9 @@ fun KakaoMapContainer(
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val density = LocalDensity.current.density
+    val localDensity = LocalDensity.current
+    val density = localDensity.density
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(localDensity)
 
     val currentOnCameraIdle by rememberUpdatedState(onCameraIdle)
     val currentOnSigunguClick by rememberUpdatedState(onSigunguBadgeClick)
@@ -109,7 +116,9 @@ fun KakaoMapContainer(
     val currentOnBuildingClick by rememberUpdatedState(onBuildingGroupClick)
     val currentOnMapClick by rememberUpdatedState(onMapClick)
     val currentUserLocation by rememberUpdatedState(userLocation)
+    val currentInitialCamera by rememberUpdatedState(initialCameraPosition)
     val currentMapVisualStyle by rememberUpdatedState(mapVisualStyle)
+    val currentNavBarBottomPx by rememberUpdatedState(navBarBottomPx)
 
     var retryNonce by remember { mutableIntStateOf(0) }
     val currentRetryNonce by rememberUpdatedState(retryNonce)
@@ -183,6 +192,18 @@ fun KakaoMapContainer(
         kakaoMapRef?.let { applyMapVisualStyle(it, mapVisualStyle) }
     }
 
+    LaunchedEffect(kakaoMapRef, navBarBottomPx) {
+        kakaoMapRef?.let { map ->
+            runCatching {
+                map.logo?.setPosition(
+                    MapGravity.BOTTOM or MapGravity.LEFT,
+                    12f * density,
+                    navBarBottomPx + 10f * density,
+                )
+            }
+        }
+    }
+
     LaunchedEffect(kakaoMapRef, pendingCameraCommand) {
         val map = kakaoMapRef ?: return@LaunchedEffect
         val cmd = pendingCameraCommand ?: return@LaunchedEffect
@@ -234,16 +255,23 @@ fun KakaoMapContainer(
                             },
                             object : KakaoMapReadyCallback() {
                                 override fun getPosition(): LatLng {
+                                    val saved = currentInitialCamera
                                     val loc = currentUserLocation
-                                    return if (loc != null) {
-                                        LatLng.from(loc.latitude, loc.longitude)
-                                    } else {
-                                        LatLng.from(JeonnamSigungu.DEFAULT_LAT, JeonnamSigungu.DEFAULT_LNG)
+                                    return when {
+                                        saved != null -> LatLng.from(saved.latitude, saved.longitude)
+                                        loc != null -> LatLng.from(loc.latitude, loc.longitude)
+                                        else -> LatLng.from(JeonnamSigungu.DEFAULT_LAT, JeonnamSigungu.DEFAULT_LNG)
                                     }
                                 }
 
-                                override fun getZoomLevel(): Int =
-                                    if (currentUserLocation != null) 15 else JeonnamSigungu.DEFAULT_ZOOM.toInt()
+                                override fun getZoomLevel(): Int {
+                                    val saved = currentInitialCamera
+                                    return when {
+                                        saved != null -> saved.zoom.toInt().coerceIn(7, 19)
+                                        currentUserLocation != null -> 15
+                                        else -> JeonnamSigungu.DEFAULT_ZOOM.toInt()
+                                    }
+                                }
 
                                 override fun onMapReady(kakaoMap: KakaoMap) {
                                     if (boundNonce != currentRetryNonce) return
@@ -253,7 +281,7 @@ fun KakaoMapContainer(
                                         kakaoMap.logo?.setPosition(
                                             MapGravity.BOTTOM or MapGravity.LEFT,
                                             12f * density,
-                                            10f * density,
+                                            currentNavBarBottomPx + 10f * density,
                                         )
                                     }
                                     overlayController.attachClickListener(kakaoMap)
@@ -265,6 +293,7 @@ fun KakaoMapContainer(
                                         currentOnCameraIdle(
                                             extractViewportBounds(map, pos.position.latitude, pos.position.longitude, zoom),
                                             zoom,
+                                            LatLngPoint(pos.position.latitude, pos.position.longitude),
                                         )
                                     }
                                     val initZoom = kakaoMap.zoomLevel.toDouble()
@@ -274,6 +303,7 @@ fun KakaoMapContainer(
                                     currentOnCameraIdle(
                                         extractViewportBounds(kakaoMap, initPos.latitude, initPos.longitude, initZoom),
                                         initZoom,
+                                        LatLngPoint(initPos.latitude, initPos.longitude),
                                     )
                                 }
                             },
@@ -319,6 +349,17 @@ fun KakaoMapContainer(
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("다시 시도")
+                        }
+                        if (onOpenSearch != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onOpenSearch,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("목록·검색으로 계속 보기")
+                            }
                         }
                     }
                 }
