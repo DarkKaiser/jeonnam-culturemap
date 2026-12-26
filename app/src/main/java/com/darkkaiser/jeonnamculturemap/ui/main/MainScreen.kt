@@ -132,6 +132,7 @@ import com.darkkaiser.jeonnamculturemap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamculturemap.domain.model.TravelMode
 import com.darkkaiser.jeonnamculturemap.domain.util.CultureCardDeadlineCalculator
 import com.darkkaiser.jeonnamculturemap.domain.util.DistanceCalculator
+import com.darkkaiser.jeonnamculturemap.ui.common.CardIssuerFilterChip
 import com.darkkaiser.jeonnamculturemap.ui.common.StoreRowItem
 import com.darkkaiser.jeonnamculturemap.ui.detail.CardSupportBadge
 import com.darkkaiser.jeonnamculturemap.ui.detail.CategoryBadge
@@ -748,20 +749,13 @@ fun MainScreen(viewModel: MainMapViewModel) {
                                 )
                             }
 
-                            CardIssuerFilter.entries.forEach { issuer ->
-                                val isSelected = cardIssuer == issuer
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = { viewModel.selectCardIssuer(issuer) },
-                                    colors = mapChipColors,
-                                    elevation = mapChipElevation,
-                                    border = if (isSelected) null else mapChipBorder,
-                                    leadingIcon = if (issuer != CardIssuerFilter.ALL) {
-                                        { Icon(Icons.Outlined.CreditCard, contentDescription = null, modifier = Modifier.size(15.dp)) }
-                                    } else null,
-                                    label = { Text(issuer.shortLabel) },
-                                )
-                            }
+                            CardIssuerFilterChip(
+                                selectedIssuer = cardIssuer,
+                                onSelectIssuer = { viewModel.selectCardIssuer(it) },
+                                colors = mapChipColors,
+                                elevation = mapChipElevation,
+                                border = if (cardIssuer != CardIssuerFilter.ALL) null else mapChipBorder,
+                            )
 
                             val sigunguSelected = selectedSigungu != null
                             FilterChip(

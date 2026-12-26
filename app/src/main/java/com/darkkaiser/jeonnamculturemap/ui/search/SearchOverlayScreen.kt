@@ -76,6 +76,7 @@ import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
 import com.darkkaiser.jeonnamculturemap.domain.model.SortOption
 import com.darkkaiser.jeonnamculturemap.domain.model.Store
 import com.darkkaiser.jeonnamculturemap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamculturemap.ui.common.CardIssuerFilterChip
 import com.darkkaiser.jeonnamculturemap.ui.common.StoreRowItem
 import com.darkkaiser.jeonnamculturemap.ui.detail.icon
 import kotlinx.coroutines.launch
@@ -242,13 +243,14 @@ fun SearchOverlayScreen(
                         label = { Text("필터 초기화") },
                     )
                 }
-                CardIssuerFilter.entries.forEach { issuer ->
-                    FilterChip(
-                        selected = cardIssuer == issuer,
-                        onClick = { onCardIssuerChange(issuer) },
-                        label = { Text(issuer.shortLabel) },
-                    )
-                }
+                CardIssuerFilterChip(
+                    selectedIssuer = cardIssuer,
+                    onSelectIssuer = onCardIssuerChange,
+                    onBeforeOpenMenu = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                    },
+                )
                 FilterChip(
                     selected = selectedSigungu != null,
                     onClick = {
