@@ -7,6 +7,8 @@ import hashlib
 import json
 import logging
 import os
+import secrets
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -16,6 +18,7 @@ from typing import Optional
 from pipeline.normalizer import NormalizedStore
 
 logger = logging.getLogger(__name__)
+_BUNDLE_REPLACE_LOCK = threading.Lock()
 
 KST = timezone(timedelta(hours=9))
 SCHEMA_VERSION = 1
@@ -86,13 +89,16 @@ def build_atomic_bundle(
         payload_dicts,
         ensure_ascii=False,
         separators=(",", ":"),
+        allow_nan=False,
     ).encode("utf-8")
 
     pid = os.getpid()
+    tid = threading.get_ident()
+    nonce = secrets.token_hex(4)
     data_path = output_dir / DATA_FILE_NAME
-    data_tmp = output_dir / f"{DATA_FILE_NAME}.{pid}.tmp"
+    data_tmp = output_dir / f"{DATA_FILE_NAME}.{pid}.{tid}.{nonce}.tmp"
     manifest_path = output_dir / MANIFEST_FILE_NAME
-    manifest_tmp = output_dir / f"{MANIFEST_FILE_NAME}.{pid}.tmp"
+    manifest_tmp = output_dir / f"{MANIFEST_FILE_NAME}.{pid}.{tid}.{nonce}.tmp"
 
     try:
         with data_tmp.open("wb") as raw_fp:
@@ -147,7 +153,9 @@ def build_atomic_bundle(
             "policyInfo": merge_policy_info(policy_info),
         }
 
-        manifest_payload = json.dumps(manifest, ensure_ascii=False, indent=2)
+        manifest_payload = json.dumps(
+            manifest, ensure_ascii=False, indent=2, allow_nan=False
+        )
         with manifest_tmp.open("w", encoding="utf-8") as mfp:
             mfp.write(manifest_payload)
             mfp.flush()
@@ -156,8 +164,9 @@ def build_atomic_bundle(
             except OSError:
                 pass
 
-        os.replace(data_tmp, data_path)
-        os.replace(manifest_tmp, manifest_path)
+        with _BUNDLE_REPLACE_LOCK:
+            os.replace(data_tmp, data_path)
+            os.replace(manifest_tmp, manifest_path)
     except Exception:
         for tmp in (data_tmp, manifest_tmp):
             try:
@@ -177,9 +186,16 @@ def build_atomic_bundle(
 def write_seed_json(stores: list[NormalizedStore], target_path: Path) -> None:
     """안드로이드 앱 내장용 assets/seed_stores.json을 생성한다."""
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_path.with_suffix(".json.tmp")
+    tmp_path = target_path.with_name(
+        f"{target_path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    )
     tmp_path.write_text(
-        json.dumps([s.to_bundle_dict() for s in stores], ensure_ascii=False, indent=2),
+        json.dumps(
+            [s.to_bundle_dict() for s in stores],
+            ensure_ascii=False,
+            indent=2,
+            allow_nan=False,
+        ),
         encoding="utf-8",
     )
     os.replace(tmp_path, target_path)

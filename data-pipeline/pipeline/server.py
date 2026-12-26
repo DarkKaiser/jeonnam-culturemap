@@ -287,6 +287,8 @@ class CultureMapPublicHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         if extra_headers:
             for k, v in extra_headers:
                 self.send_header(k, v)
@@ -369,6 +371,7 @@ def main() -> int:
     )
 
     admin_server: Optional[AdminHTTPServer] = None
+    admin_thread: Optional[threading.Thread] = None
     if admin_enabled:
         auth_cfg = load_admin_auth_config_from_env()
         authenticator = AdminAuthenticator(auth_cfg)
@@ -384,19 +387,23 @@ def main() -> int:
             notify_on_publish=notify_on_publish,
             max_upload_bytes=max_upload_mb * 1024 * 1024,
         )
-        threading.Thread(
+        admin_thread = threading.Thread(
             target=admin_server.serve_forever,
             kwargs={"poll_interval": 0.5},
             name="culturemap-admin-http",
             daemon=True,
-        ).start()
+        )
+        admin_thread.start()
         logger.info("내부 관리자 웹 대시보드 시작: http://%s:%d", admin_host, admin_port)
 
+    shutdown_once = threading.Event()
+
     def _shutdown(signum, _frame) -> None:
+        if shutdown_once.is_set():
+            return
+        shutdown_once.set()
         logger.info("종료 신호(%s) 수신 — 서버를 안전하게 중지합니다.", signum)
         threading.Thread(target=public_server.shutdown, daemon=True).start()
-        if admin_server is not None:
-            threading.Thread(target=admin_server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
@@ -405,10 +412,16 @@ def main() -> int:
     try:
         public_server.serve_forever(poll_interval=0.5)
     finally:
+        if admin_server is not None:
+            admin_server.shutdown()
+        if admin_thread is not None and admin_thread.is_alive():
+            admin_thread.join(timeout=5.0)
+        if admin_server is not None:
+            admin_server.wait_for_active_job(timeout=5.0)
         public_server.server_close()
         if admin_server is not None:
             admin_server.server_close()
-        BaseNotifier.shutdown_executor(wait=False)
+        BaseNotifier.shutdown_executor(wait=True)
         logger.info("서버가 정상 종료되었습니다.")
     return 0
 

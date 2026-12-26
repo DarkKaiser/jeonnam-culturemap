@@ -219,3 +219,149 @@ def test_filters_sorting_bulk_and_destructive_preview(tmp_path: Path):
     assert "시도쿼리".encode("utf-8") in fl_csv
     fl_xlsx = db.export_geocode_failures_xlsx()
     assert len(fl_xlsx) > 1000
+
+
+def test_audit_regressions_manual_coords_concurrency_and_validation(tmp_path: Path):
+    import math
+    import pytest
+
+    from pipeline.geocoder import BaseGeocoderClient, GeocodeResult
+
+    db = CultureStoreDB(tmp_path / "culturemap.db")
+
+    # 1. 수동 좌표 매장에 자동 지오코딩 결과 적용 시 manual_coordinates 정합성 동기화 및 불필요 pending 증가 방지
+    store = db.create_manual_store(
+        name="순천 수동좌표 매장",
+        category="BOOK_STATIONERY",
+        sigungu="순천시",
+        address="전남 순천시 중앙로 12",
+        latitude=34.9506,
+        longitude=127.4872,
+    )
+    assert store["isManualCoord"] is True
+    fail_res = GeocodeResult(
+        latitude=None,
+        longitude=None,
+        stage="failed",
+        fail_reason_code="no_result",
+        fail_reason_detail="검색 실패",
+    )
+    after_fail = db.apply_geocode_result(store["id"], fail_res)
+    assert after_fail is not None
+    assert after_fail["latitude"] is None
+    assert after_fail["isManualCoord"] is False
+    assert db.list_stores(geocode_status="manual")["total"] == 0
+
+    pending_before = db.get_publish_state()["pendingChangesCount"]
+    db.apply_geocode_result(store["id"], fail_res)
+    assert db.get_publish_state()["pendingChangesCount"] == pending_before
+
+    # 2. 삭제 + 수동편집 보호 매장은 다른 카드사 엑셀 업로드 시 자동 부활하지 않아야 함
+    locked_del = db.create_manual_store(
+        name="순천 삭제보호 매장",
+        category="CULTURE_ARTS",
+        sigungu="순천시",
+        address="전남 순천시 장명로 77",
+        support_gwangju=True,
+        support_nh=False,
+        is_manual_locked=True,
+    )
+    db.delete_store(locked_del["id"])
+    plan_del = build_import_plan(
+        db,
+        [RawImportRow(2, "순천 삭제보호 매장", "전남 순천시 장명로 77", "순천시", "영화관")],
+        ImportOptions(card_scope=CARD_NH_CARD, merge_mode=MERGE_MODE_UPSERT),
+    )
+    assert plan_del.summary_dict()["mergedCardCount"] == 0
+    commit_import_plan(
+        db, plan_del, filename="nh_no_revive.xlsx", geocoder=StoreGeocoder(NoOpGeocoderClient())
+    )
+    assert db.get_store(locked_del["id"])["status"] == "deleted"
+
+    # 3. 지오코딩 도중 동일 매장 수동 추가(동시 편집) 시 IntegrityError 대신 안전 병합 + skip 재지오코딩 시 pending 증가
+    class _MutatingGeocoderClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.injected = False
+
+        def search_address(self, query: str):
+            if not self.injected and "동시매장로" in query:
+                self.injected = True
+                db.create_manual_store(
+                    name="순천 동시추가 매장",
+                    category="BOOK_STATIONERY",
+                    sigungu="순천시",
+                    address="전남 순천시 동시매장로 5",
+                    support_gwangju=True,
+                    support_nh=False,
+                    is_manual_locked=False,
+                )
+            return (34.9510, 127.4880), False
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            return None, False
+
+    plan_race = build_import_plan(
+        db,
+        [
+            RawImportRow(2, "순천 동시추가 매장", "전남 순천시 동시매장로 5", "순천시", "서점"),
+            RawImportRow(3, "순천 수동좌표 매장", "전남 순천시 중앙로 12", "순천시", "서점"),
+        ],
+        ImportOptions(card_scope=CARD_NH_CARD, merge_mode=MERGE_MODE_UPSERT),
+    )
+    res_race = commit_import_plan(
+        db,
+        plan_race,
+        filename="race.xlsx",
+        geocoder=StoreGeocoder(_MutatingGeocoderClient()),
+    )
+    assert res_race["status"] == "success"
+    merged_race = db.list_stores(q="순천 동시추가 매장")["items"][0]
+    assert merged_race["supportGwangju"] is True and merged_race["supportNh"] is True
+
+    # 4. 지오코딩 중 예외 발생 시 import_runs에 status='failed' 및 error_message 보존
+    class _BoomGeocoderClient(BaseGeocoderClient):
+        def search_address(self, query: str):
+            raise RuntimeError("boom_geocode")
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            raise RuntimeError("boom_geocode")
+
+    plan_fail = build_import_plan(
+        db,
+        [RawImportRow(2, "여수 실패테스트 매장", "전남 여수시 중앙로 88", "여수시", "서점")],
+        ImportOptions(card_scope=CARD_GWANGJU_BANK, merge_mode=MERGE_MODE_UPSERT),
+    )
+    with pytest.raises(RuntimeError, match="boom_geocode"):
+        commit_import_plan(
+            db, plan_fail, filename="boom.xlsx", geocoder=StoreGeocoder(_BoomGeocoderClient())
+        )
+    latest_run = db.list_runs(page=1, page_size=5)["items"][0]
+    assert latest_run["status"] == "failed"
+    assert "boom_geocode" in (latest_run["error_message"] or "")
+
+    # 5. 좌표 NaN/범위/반쪽 입력 및 정책 타입 검증 + 배포 중 신규 변경 카운트 보존
+    with pytest.raises(ValueError):
+        db.create_manual_store(
+            name="NaN 매장", category="OTHER", sigungu="순천시", address="전남 순천시 중앙로 1",
+            latitude=math.nan, longitude=127.0,
+        )
+    with pytest.raises(ValueError):
+        db.create_manual_store(
+            name="반쪽좌표 매장", category="OTHER", sigungu="순천시", address="전남 순천시 중앙로 1",
+            latitude=34.9, longitude=None,
+        )
+    with pytest.raises(ValueError):
+        db.save_policy_info({"programYear": "not-a-year"})
+    with pytest.raises(ValueError):
+        db.save_policy_info({"gov24Url": "javascript:alert(1)"})
+
+    snap = db.get_publish_state()["pendingChangesCount"]
+    db.increment_pending_changes(2)
+    db.mark_published(
+        version="20261226-000001-1",
+        total_active=1,
+        geocoded_count=1,
+        geocode_failed_count=0,
+        snapshot_pending_count=snap,
+    )
+    assert db.get_publish_state()["pendingChangesCount"] == 2

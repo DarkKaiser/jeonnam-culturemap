@@ -195,3 +195,79 @@ def test_kakao_search_candidates_ranking_and_noop():
     noop_res = StoreGeocoder(NoOpGeocoderClient()).search_candidates("순천 중앙서점")
     assert noop_res["available"] is False
     assert noop_res["items"] == []
+
+
+def test_atomic_bundle_concurrent_and_nan_rejection(tmp_path: Path):
+    import concurrent.futures
+    import math
+    import pytest
+
+    stores = [
+        NormalizedStore(
+            id="s1",
+            name="순천 중앙서점",
+            category="BOOK_STATIONERY",
+            raw_category="서점",
+            sigungu="순천시",
+            address="전라남도 순천시 중앙로 10",
+            support_gwangju=True,
+            latitude=34.9506,
+            longitude=127.4872,
+        )
+    ]
+
+    # 멀티스레드 동시 번들 빌드 시 .tmp 파일명 충돌이 발생하지 않아야 함
+    out_dir = tmp_path / "public_concurrent"
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        futs = [pool.submit(build_atomic_bundle, stores, out_dir) for _ in range(12)]
+        for f in futs:
+            art = f.result()
+            assert art.manifest["totalCount"] == 1
+
+    # NaN 좌표는 allow_nan=False로 직렬화 단계에서 차단되어야 함
+    nan_store = NormalizedStore(
+        id="nan1",
+        name="비정상 좌표 매장",
+        category="OTHER",
+        raw_category="",
+        sigungu="순천시",
+        address="전라남도 순천시 중앙로 10",
+        support_gwangju=True,
+        latitude=math.nan,
+        longitude=127.4872,
+    )
+    with pytest.raises(ValueError):
+        build_atomic_bundle([nan_store], tmp_path / "public_nan")
+
+
+def test_kakao_client_thread_local_sessions_and_cache_batch(tmp_path: Path):
+    import threading
+
+    client = KakaoGeocoderClient("dummy-key", delay_seconds=0.0)
+    session_ids: list[int] = []
+
+    def _collect():
+        session_ids.append(id(client._get_session()))
+
+    t1 = threading.Thread(target=_collect)
+    t2 = threading.Thread(target=_collect)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert len(session_ids) == 2
+    assert session_ids[0] != session_ids[1]
+
+    # GeocodeCache.get_many 배치 조회 확인
+    cache = GeocodeCache(tmp_path / "batch_cache.db")
+    from pipeline.geocoder import GeocodeResult
+
+    cache.put_batch(
+        [
+            ("k1", GeocodeResult(34.9, 127.4, "stage1_official", "q1")),
+            ("k2", GeocodeResult(34.8, 126.4, "stage1_official", "q2")),
+        ]
+    )
+    hits = cache.get_many(["k1", "k2", "missing"])
+    assert set(hits.keys()) == {"k1", "k2"}
+    assert hits["k1"].from_cache is True

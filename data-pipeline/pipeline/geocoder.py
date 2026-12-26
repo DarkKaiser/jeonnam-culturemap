@@ -117,7 +117,6 @@ class GeocodeCache:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             with conn:
                 yield conn
@@ -127,6 +126,7 @@ class GeocodeCache:
     def _init_db(self) -> None:
         try:
             with self._connect() as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS geocode_cache (
@@ -150,6 +150,7 @@ class GeocodeCache:
             except OSError:
                 pass
             with self._connect() as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS geocode_cache (
@@ -163,6 +164,42 @@ class GeocodeCache:
                     )
                     """
                 )
+
+    @staticmethod
+    def _row_to_result(
+        row: tuple,
+        *,
+        retry_failed_days: int,
+        now_kst: datetime,
+    ) -> Optional[GeocodeResult]:
+        lat, lng, stage, matched_query, fail_code, updated_at = row
+        if lat is not None and lng is not None:
+            return GeocodeResult(
+                latitude=float(lat),
+                longitude=float(lng),
+                stage=stage or "cache",
+                matched_query=matched_query or "",
+                from_cache=True,
+            )
+        if retry_failed_days <= 0:
+            return None
+        try:
+            dt = datetime.fromisoformat(updated_at)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=_KST)
+            if now_kst - dt >= timedelta(days=retry_failed_days):
+                return None
+        except ValueError:
+            return None
+        return GeocodeResult(
+            latitude=None,
+            longitude=None,
+            stage=stage or "failed_cache",
+            matched_query=matched_query or "",
+            from_cache=True,
+            fail_reason_code=fail_code or FAIL_REASON_NO_RESULT,
+            fail_reason_detail="실패 캐시 쿨다운 적용",
+        )
 
     def get(
         self,
@@ -181,35 +218,41 @@ class GeocodeCache:
             ).fetchone()
         if row is None:
             return None
-        lat, lng, stage, matched_query, fail_code, updated_at = row
-        if lat is not None and lng is not None:
-            return GeocodeResult(
-                latitude=float(lat),
-                longitude=float(lng),
-                stage=stage or "cache",
-                matched_query=matched_query or "",
-                from_cache=True,
-            )
-        # 실패 캐시는 쿨다운 기간 내에만 재사용
-        if retry_failed_days <= 0:
-            return None
-        try:
-            dt = datetime.fromisoformat(updated_at)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=_KST)
-            if datetime.now(_KST) - dt >= timedelta(days=retry_failed_days):
-                return None
-        except ValueError:
-            return None
-        return GeocodeResult(
-            latitude=None,
-            longitude=None,
-            stage=stage or "failed_cache",
-            matched_query=matched_query or "",
-            from_cache=True,
-            fail_reason_code=fail_code or FAIL_REASON_NO_RESULT,
-            fail_reason_detail="실패 캐시 쿨다운 적용",
+        return self._row_to_result(
+            row, retry_failed_days=retry_failed_days, now_kst=datetime.now(_KST)
         )
+
+    def get_many(
+        self,
+        cache_keys: Iterable[str],
+        *,
+        retry_failed_days: int = 14,
+    ) -> dict[str, GeocodeResult]:
+        unique_keys = list(dict.fromkeys(k for k in cache_keys if k))
+        if not unique_keys:
+            return {}
+        now_kst = datetime.now(_KST)
+        found: dict[str, GeocodeResult] = {}
+        chunk_size = 500
+        with self._lock, self._connect() as conn:
+            for idx in range(0, len(unique_keys), chunk_size):
+                chunk = unique_keys[idx : idx + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT cache_key, latitude, longitude, stage, matched_query, fail_reason_code, updated_at
+                    FROM geocode_cache
+                    WHERE cache_key IN ({placeholders})
+                    """,
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    res = self._row_to_result(
+                        row[1:], retry_failed_days=retry_failed_days, now_kst=now_kst
+                    )
+                    if res is not None:
+                        found[row[0]] = res
+        return found
 
     def put_batch(self, items: list[tuple[str, GeocodeResult]]) -> None:
         if not items:
@@ -291,15 +334,25 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         self.rest_api_key = rest_api_key.strip()
         self.timeout_seconds = timeout_seconds
         self.delay_seconds = max(0.0, float(delay_seconds))
-        self._session = session or requests.Session()
+        self._injected_session = session
+        self._thread_local = threading.local()
         self._headers = {"Authorization": f"KakaoAK {self.rest_api_key}"}
+
+    def _get_session(self) -> requests.Session:
+        if self._injected_session is not None:
+            return self._injected_session
+        sess = getattr(self._thread_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            self._thread_local.session = sess
+        return sess
 
     def _get_json(self, url: str, params: dict) -> tuple[Optional[dict], bool]:
         for attempt in range(2):
             if self.delay_seconds > 0:
                 time.sleep(self.delay_seconds)
             try:
-                resp = self._session.get(
+                resp = self._get_session().get(
                     url,
                     params=params,
                     headers=self._headers,
@@ -730,6 +783,21 @@ class StoreGeocoder:
         results: dict[str, GeocodeResult] = {}
         manual_map = manual_coords or {}
 
+        prefetched_cache: dict[str, GeocodeResult] = {}
+        if (
+            self.cache is not None
+            and not bypass_cache
+            and not isinstance(self.client, NoOpGeocoderClient)
+        ):
+            keys_to_lookup = [
+                self.build_cache_key(s.sigungu, s.address, s.name)
+                for s in store_list
+                if s.id not in manual_map and s.address.strip()
+            ]
+            prefetched_cache = self.cache.get_many(
+                keys_to_lookup, retry_failed_days=self.retry_failed_days
+            )
+
         for idx, store in enumerate(store_list, start=1):
             if store.id in manual_map:
                 lat, lng = manual_map[store.id]
@@ -744,7 +812,12 @@ class StoreGeocoder:
                 stats.geocoded += 1
                 stats.manual_used += 1
             else:
-                res, calls = self.geocode_one(store, bypass_cache=bypass_cache)
+                cache_key = self.build_cache_key(store.sigungu, store.address, store.name)
+                cached_hit = prefetched_cache.get(cache_key)
+                if cached_hit is not None:
+                    res, calls = cached_hit, 0
+                else:
+                    res, calls = self.geocode_one(store, bypass_cache=bypass_cache)
                 results[store.id] = res
                 stats.api_calls += calls
                 if res.from_cache:

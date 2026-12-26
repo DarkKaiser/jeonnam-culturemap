@@ -6,11 +6,13 @@ from contextlib import contextmanager
 import csv
 import io
 import json
+import math
 import sqlite3
 import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Optional
+from urllib.parse import urlparse
 
 from pipeline.builder import DEFAULT_POLICY_INFO, KST, merge_policy_info
 from pipeline.categories import CATEGORY_BY_CODE
@@ -44,6 +46,71 @@ def _now_kst_iso(now: Optional[datetime] = None) -> str:
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _validate_lat_lng(
+    latitude: Optional[float],
+    longitude: Optional[float],
+    *,
+    allow_none: bool = False,
+) -> tuple[Optional[float], Optional[float]]:
+    if latitude is None and longitude is None:
+        if allow_none:
+            return None, None
+        raise ValueError("위도와 경도를 모두 입력해 주세요.")
+    if latitude is None or longitude is None:
+        raise ValueError("수동 좌표는 위도와 경도를 함께 입력하거나 모두 비워 주세요.")
+    if isinstance(latitude, bool) or isinstance(longitude, bool):
+        raise ValueError("유효한 위도/경도 숫자를 입력해 주세요.")
+    try:
+        lat = float(latitude)
+        lng = float(longitude)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("유효한 위도/경도 숫자를 입력해 주세요.") from exc
+    if not (math.isfinite(lat) and math.isfinite(lng)):
+        raise ValueError("유효한 위도/경도 숫자를 입력해 주세요.")
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+        raise ValueError("유효하지 않은 위도/경도 범위입니다.")
+    return lat, lng
+
+
+def _validate_policy_updates(merged: dict) -> dict:
+    raw_year = merged.get("programYear")
+    if isinstance(raw_year, bool):
+        raise ValueError("사업 연도는 정수여야 합니다.")
+    try:
+        year = int(raw_year)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("사업 연도는 정수여야 합니다.") from exc
+    if not (2020 <= year <= 2100):
+        raise ValueError("사업 연도는 2020~2100 범위여야 합니다.")
+    merged["programYear"] = year
+
+    deadline = str(merged.get("deadlineDate") or "").strip()
+    if deadline:
+        try:
+            datetime.strptime(deadline, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError("마감일은 YYYY-MM-DD 형식이어야 합니다.") from exc
+    merged["deadlineDate"] = deadline
+
+    for url_key in ("gov24Url", "gwangjuBankUrl", "nhCardUrl"):
+        val = str(merged.get(url_key) or "").strip()
+        if val:
+            parsed = urlparse(val)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ValueError(f"유효하지 않은 URL입니다 ({url_key}).")
+        merged[url_key] = val
+
+    for text_key in (
+        "annualAmountText",
+        "applicationPeriodText",
+        "noticeBanner",
+        "gwangjuBankPhone",
+        "nhCardPhone",
+    ):
+        merged[text_key] = str(merged.get(text_key) or "").strip()
+    return merged
 
 
 SCHEMA_SQL = """
@@ -218,7 +285,6 @@ class CultureStoreDB:
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             with conn:
                 yield conn
@@ -227,6 +293,7 @@ class CultureStoreDB:
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA_SQL)
             now = _now_kst_iso()
             defaults = {
@@ -268,10 +335,20 @@ class CultureStoreDB:
         return merge_policy_info(parsed)
 
     def save_policy_info(self, updates: dict) -> dict:
-        merged = merge_policy_info({**self.get_policy_info(), **updates})
+        if not isinstance(updates, dict):
+            raise ValueError("정책 설정은 JSON 객체여야 합니다.")
         now = _now_kst_iso()
         with self._lock, self._connect() as conn:
-            self._set_setting(conn, "policy_info", json.dumps(merged, ensure_ascii=False), now)
+            raw = self._get_setting(conn, "policy_info", "{}")
+            try:
+                current = json.loads(raw)
+            except json.JSONDecodeError:
+                current = {}
+            merged = merge_policy_info({**merge_policy_info(current), **updates})
+            merged = _validate_policy_updates(merged)
+            self._set_setting(
+                conn, "policy_info", json.dumps(merged, ensure_ascii=False, allow_nan=False), now
+            )
             pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
             self._set_setting(conn, "pending_changes_count", str(pending), now)
         return merged
@@ -304,11 +381,17 @@ class CultureStoreDB:
         total_active: int,
         geocoded_count: int,
         geocode_failed_count: int,
+        snapshot_pending_count: Optional[int] = None,
         now: Optional[datetime] = None,
     ) -> int:
         ts = _now_kst_iso(now)
         with self._lock, self._connect() as conn:
-            self._set_setting(conn, "pending_changes_count", "0", ts)
+            if snapshot_pending_count is None:
+                next_pending = 0
+            else:
+                cur_pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0)
+                next_pending = max(0, cur_pending - max(0, int(snapshot_pending_count)))
+            self._set_setting(conn, "pending_changes_count", str(next_pending), ts)
             self._set_setting(conn, "last_published_version", version, ts)
             self._set_setting(conn, "last_published_at", ts, ts)
             cur = conn.execute(
@@ -341,6 +424,8 @@ class CultureStoreDB:
         memo: str = "",
         updated_by: str = "admin",
     ) -> Optional[dict[str, Any]]:
+        lat, lng = _validate_lat_lng(latitude, longitude, allow_none=False)
+        assert lat is not None and lng is not None
         now = _now_kst_iso()
         with self._lock, self._connect() as conn:
             exists = conn.execute(
@@ -359,7 +444,7 @@ class CultureStoreDB:
                     updated_by = excluded.updated_by,
                     updated_at = excluded.updated_at
                 """,
-                (store_id, latitude, longitude, clean_text(memo), updated_by, now),
+                (store_id, lat, lng, clean_text(memo), updated_by, now),
             )
             conn.execute(
                 """
@@ -373,7 +458,7 @@ class CultureStoreDB:
                     last_updated_at = ?
                 WHERE id = ?
                 """,
-                (latitude, longitude, now, store_id),
+                (lat, lng, now, store_id),
             )
             conn.execute("DELETE FROM geocode_failures WHERE store_id = ?", (store_id,))
             pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
@@ -536,8 +621,11 @@ class CultureStoreDB:
         store_id = generate_stable_store_id(norm_sigungu, cleaned_name, norm_addr)
         now = _now_kst_iso()
 
-        has_manual_coord = latitude is not None and longitude is not None
+        val_lat, val_lng = _validate_lat_lng(latitude, longitude, allow_none=True)
+        has_manual_coord = val_lat is not None and val_lng is not None
         geo_status = "manual" if has_manual_coord else "pending"
+        latitude = val_lat
+        longitude = val_lng
 
         with self._lock, self._connect() as conn:
             existing = conn.execute(
@@ -749,14 +837,36 @@ class CultureStoreDB:
         now = _now_kst_iso()
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT id, sigungu, name, category, address FROM stores_master WHERE id = ?",
+                """
+                SELECT id, sigungu, name, category, address,
+                       latitude, longitude, geocode_status, geocode_fail_reason_code
+                FROM stores_master WHERE id = ?
+                """,
                 (store_id,),
             ).fetchone()
             if row is None:
                 return None
 
+            had_manual = (
+                conn.execute(
+                    "SELECT 1 FROM manual_coordinates WHERE store_id = ?",
+                    (store_id,),
+                ).fetchone()
+                is not None
+            )
+            cleared_manual = False
+            if result.stage != "manual" and had_manual:
+                conn.execute("DELETE FROM manual_coordinates WHERE store_id = ?", (store_id,))
+                cleared_manual = True
+
             if result.ok:
                 geo_status = "manual" if result.stage == "manual" else "geocoded"
+                changed = (
+                    row["latitude"] != result.latitude
+                    or row["longitude"] != result.longitude
+                    or row["geocode_status"] != geo_status
+                    or cleared_manual
+                )
                 conn.execute(
                     """
                     UPDATE stores_master
@@ -778,6 +888,13 @@ class CultureStoreDB:
                 )
                 conn.execute("DELETE FROM geocode_failures WHERE store_id = ?", (store_id,))
             else:
+                changed = (
+                    row["latitude"] is not None
+                    or row["longitude"] is not None
+                    or row["geocode_status"] != "failed"
+                    or (row["geocode_fail_reason_code"] or "") != (result.fail_reason_code or "")
+                    or cleared_manual
+                )
                 conn.execute(
                     """
                     UPDATE stores_master
@@ -817,8 +934,9 @@ class CultureStoreDB:
                         now,
                     ),
                 )
-            pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
-            self._set_setting(conn, "pending_changes_count", str(pending), now)
+            if changed:
+                pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
+                self._set_setting(conn, "pending_changes_count", str(pending), now)
         return self.get_store(store_id)
 
     # ------------------------------------------------------------------
@@ -1358,9 +1476,8 @@ class CultureStoreDB:
                 params,
             ).fetchall()
 
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "전남청년문화복지카드_사용처"
+        wb = openpyxl.Workbook(write_only=True)
+        ws = wb.create_sheet(title="전남청년문화복지카드_사용처")
         headers = [
             "ID",
             "시군",
@@ -1499,9 +1616,8 @@ class CultureStoreDB:
             sigungu=sigungu,
             q=q,
         )
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "지오코딩_실패목록"
+        wb = openpyxl.Workbook(write_only=True)
+        ws = wb.create_sheet(title="지오코딩_실패목록")
         ws.append(
             [
                 "ID",

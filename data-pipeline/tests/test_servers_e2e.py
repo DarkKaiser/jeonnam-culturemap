@@ -302,6 +302,69 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert sw_json["columnMapping"]["name"] == 1
         assert sw_json["columnMapping"]["address"] == 3
         assert sw_json["plan"]["addedCount"] == 1
+
+        # 11. 잘못된 쿼리 파라미터 400 방어, 좌표/정책 입력 검증, 미지원 메서드 405, ES 모듈 정적 파일 서빙 검증
+        assert sess.get(f"{admin_url}/api/stores?page=abc", timeout=5).status_code == 400
+        assert sess.get(f"{admin_url}/api/runs?pageSize=bad", timeout=5).status_code == 400
+        assert sess.get(f"{admin_url}/api/logs?lines=xyz", timeout=5).status_code == 400
+        assert sess.patch(f"{admin_url}/api/stores", timeout=5).status_code == 405
+
+        bad_coord_res = sess.post(
+            f"{admin_url}/api/stores",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "name": "범위이탈 매장",
+                "sigungu": "순천시",
+                "address": "전남 순천시 중앙로 1",
+                "latitude": 999.0,
+                "longitude": 127.4,
+            },
+            timeout=5,
+        )
+        assert bad_coord_res.status_code == 400
+
+        bad_pol_res = sess.put(
+            f"{admin_url}/api/policy",
+            headers={"X-CSRF-Token": csrf},
+            json={"programYear": "invalid"},
+            timeout=5,
+        )
+        assert bad_pol_res.status_code == 400
+
+        for mod_name in (
+            "app.js",
+            "admin-state.js",
+            "admin-api.js",
+            "admin-ui.js",
+            "drawer.js",
+            "tab-upload.js",
+            "tab-stores.js",
+            "tab-failures.js",
+            "tab-policy.js",
+            "tab-logs.js",
+        ):
+            mod_res = sess.get(f"{admin_url}/static/{mod_name}", timeout=5)
+            assert mod_res.status_code == 200
+            assert "javascript" in mod_res.headers.get("Content-Type", "")
+
+        # 대용량(>512KB) 로그 파일 역방향 tail 조회 및 스트리밍 다운로드 검증
+        big_log = log_dir / "big-tail.log"
+        big_log.write_text(
+            "".join(
+                f"2026-12-26 19:00:00 [INFO] test: {'X' * 120} line-{i:05d}\n"
+                for i in range(4500)
+            ),
+            encoding="utf-8",
+        )
+        big_tail = sess.get(f"{admin_url}/api/logs?file=big-tail.log&lines=50", timeout=5)
+        assert big_tail.status_code == 200
+        tail_lines = big_tail.json()["lines"]
+        assert len(tail_lines) == 50
+        assert "line-04499" in tail_lines[-1]
+
+        dl_res = sess.get(f"{admin_url}/api/logs/download?file=big-tail.log", timeout=5)
+        assert dl_res.status_code == 200
+        assert len(dl_res.content) == big_log.stat().st_size
     finally:
         admin_srv.shutdown()
         admin_srv.server_close()

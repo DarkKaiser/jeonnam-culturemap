@@ -265,9 +265,20 @@ def build_import_plan(
             )
             continue
 
-        # 수동 편집 보호 매장은 기존 정보 유지, 카드사 플래그가 추가되는 경우만 기록
+        # 수동 편집 보호 매장은 기존 정보 유지, 삭제+보호 매장은 자동 부활 방지
         if ex["is_manual_locked"]:
             locked_protected += 1
+            if ex["status"] == "deleted":
+                actions.append(
+                    PlannedStoreAction(
+                        action="skip",
+                        store_id=store_id,
+                        store=incoming,
+                        needs_geocode=False,
+                        detail="삭제·수동보호 유지(자동 부활 차단)",
+                    )
+                )
+                continue
             new_gj = bool(ex["support_gwangju"]) or incoming.support_gwangju
             new_nh = bool(ex["support_nh"]) or incoming.support_nh
             if new_gj != bool(ex["support_gwangju"]) or new_nh != bool(ex["support_nh"]):
@@ -475,56 +486,7 @@ def commit_import_plan(
     started_at = _now_kst_iso()
     manual_coords = db.get_all_manual_coordinates()
 
-    # 1. 지오코딩 대상 추출 및 실행
-    to_geocode = [a.store for a in plan.actions if a.needs_geocode]
-    geo_results: dict[str, GeocodeResult] = {}
-    geo_api_calls = 0
-    geo_cache_hits = 0
-    geo_failed_in_run = 0
-    failed_items: list[dict[str, str]] = []
-    max_failed_items = 50
-
-    if to_geocode:
-        def _on_geo_progress(done: int, total: int) -> None:
-            if progress_callback is not None:
-                progress_callback("지오코딩 중...", done, total)
-
-        geo_results, geo_stats = geocoder.geocode_stores(
-            to_geocode,
-            manual_coords=manual_coords,
-            progress_callback=_on_geo_progress,
-        )
-        geo_api_calls = geo_stats.api_calls
-        geo_cache_hits = geo_stats.cache_hits
-        geo_failed_in_run = geo_stats.failed
-        for s in to_geocode:
-            res = geo_results.get(s.id)
-            if res is not None and not res.ok:
-                if len(failed_items) < max_failed_items:
-                    rc = res.fail_reason_code or "no_result"
-                    failed_items.append(
-                        {
-                            "storeId": s.id,
-                            "name": s.name,
-                            "sigungu": s.sigungu,
-                            "reasonCode": rc,
-                            "reasonLabel": FAIL_REASON_LABELS.get(rc, rc),
-                            "detail": res.fail_reason_detail or "",
-                        }
-                    )
-
-    if progress_callback is not None:
-        progress_callback("DB 반영 중...", len(to_geocode), max(1, len(to_geocode)))
-
-    now = _now_kst_iso()
-    source_note = plan.options.source_note or f"업로드: {filename}"
-
-    added_cnt = 0
-    updated_cnt = 0
-    merged_card_cnt = 0
-    removed_cnt = 0
-    skipped_cnt = 0
-
+    # 0. 회차 이력(running)을 별도 트랜잭션으로 선기록 (중간 실패 시에도 이력 보존)
     with db._lock, db._connect() as conn:
         cur = conn.execute(
             """
@@ -542,174 +504,384 @@ def commit_import_plan(
         )
         run_id = int(cur.lastrowid)
 
-        change_rows: list[tuple] = []
+    try:
+        # 1. 지오코딩 대상 추출 및 실행
+        to_geocode = [a.store for a in plan.actions if a.needs_geocode]
+        geo_results: dict[str, GeocodeResult] = {}
+        geo_api_calls = 0
+        geo_cache_hits = 0
+        geo_failed_in_run = 0
+        failed_items: list[dict[str, str]] = []
+        max_failed_items = 50
 
-        for act in plan.actions:
-            s = act.store
-            geo_res = geo_results.get(s.id)
+        if to_geocode:
+            def _on_geo_progress(done: int, total: int) -> None:
+                if progress_callback is not None:
+                    progress_callback("지오코딩 중...", done, total)
 
-            if act.action == "skip":
-                skipped_cnt += 1
-                if geo_res is not None:
-                    _apply_geo_in_tx(conn, run_id, s, geo_res, now)
-                continue
+            geo_results, geo_stats = geocoder.geocode_stores(
+                to_geocode,
+                manual_coords=manual_coords,
+                progress_callback=_on_geo_progress,
+            )
+            geo_api_calls = geo_stats.api_calls
+            geo_cache_hits = geo_stats.cache_hits
+            geo_failed_in_run = geo_stats.failed
+            for s in to_geocode:
+                res = geo_results.get(s.id)
+                if res is not None and not res.ok:
+                    if len(failed_items) < max_failed_items:
+                        rc = res.fail_reason_code or "no_result"
+                        failed_items.append(
+                            {
+                                "storeId": s.id,
+                                "name": s.name,
+                                "sigungu": s.sigungu,
+                                "reasonCode": rc,
+                                "reasonLabel": FAIL_REASON_LABELS.get(rc, rc),
+                                "detail": res.fail_reason_detail or "",
+                            }
+                        )
 
-            if act.action == "add":
-                added_cnt += 1
-                lat = s.latitude
-                lng = s.longitude
-                geo_status = "geocoded" if (lat is not None and lng is not None) else ("failed" if geo_res else "pending")
-                conn.execute(
+        if progress_callback is not None:
+            progress_callback("DB 반영 중...", len(to_geocode), max(1, len(to_geocode)))
+
+        now = _now_kst_iso()
+        source_note = plan.options.source_note or f"업로드: {filename}"
+
+        added_cnt = 0
+        updated_cnt = 0
+        merged_card_cnt = 0
+        removed_cnt = 0
+        skipped_cnt = 0
+        geo_recovered_on_skip = 0
+
+        with db._lock, db._connect() as conn:
+            # 지오코딩 도중 발생한 동시 편집·수동좌표·신규추가와의 충돌을 막기 위해 최신 상태 재조회
+            live_rows = {
+                r["id"]: r
+                for r in conn.execute(
                     """
-                    INSERT INTO stores_master (
-                        id, name, category, raw_category, sigungu, address, phone, business_no,
-                        support_gwangju, support_nh, latitude, longitude, status, is_manual_locked,
-                        source_note, geocode_status, geocode_stage, geocode_matched_query,
-                        geocode_fail_reason_code, geocode_fail_reason_detail,
-                        first_seen_at, last_updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        s.id,
-                        s.name,
-                        s.category,
-                        s.raw_category,
-                        s.sigungu,
-                        s.address,
-                        s.phone,
-                        s.business_no,
-                        1 if s.support_gwangju else 0,
-                        1 if s.support_nh else 0,
-                        lat,
-                        lng,
-                        source_note,
-                        geo_status,
-                        geo_res.stage if geo_res else None,
-                        geo_res.matched_query if geo_res else None,
-                        geo_res.fail_reason_code if (geo_res and not geo_res.ok) else "",
-                        geo_res.fail_reason_detail if (geo_res and not geo_res.ok) else "",
-                        now,
-                        now,
-                    ),
-                )
-                if geo_res is not None and not geo_res.ok:
-                    _insert_geo_failure_in_tx(conn, run_id, s, geo_res, now)
+                    SELECT id, status, is_manual_locked, support_gwangju, support_nh,
+                           latitude, longitude
+                    FROM stores_master
+                    """
+                ).fetchall()
+            }
+            live_manual_coords = {
+                r["store_id"]
+                for r in conn.execute("SELECT store_id FROM manual_coordinates").fetchall()
+            }
 
-            elif act.action in ("update", "merge_card", "restore", "card_strip"):
-                if act.action == "restore":
+            change_rows: list[tuple] = []
+
+            for act in plan.actions:
+                s = act.store
+                geo_res = geo_results.get(s.id)
+                live = live_rows.get(s.id)
+                has_live_manual = s.id in live_manual_coords
+
+                if act.action == "skip":
+                    skipped_cnt += 1
+                    if (
+                        geo_res is not None
+                        and live is not None
+                        and live["status"] == "active"
+                        and not has_live_manual
+                    ):
+                        had_coord = live["latitude"] is not None and live["longitude"] is not None
+                        _apply_geo_in_tx(conn, run_id, s, geo_res, now)
+                        if geo_res.ok and not had_coord:
+                            geo_recovered_on_skip += 1
+                    continue
+
+                if act.action == "add":
+                    if live is not None:
+                        # 지오코딩 도중 동일 매장이 수동 추가된 경우 충돌 대신 안전 병합
+                        if live["is_manual_locked"]:
+                            if live["status"] == "deleted":
+                                skipped_cnt += 1
+                                continue
+                            new_gj = bool(live["support_gwangju"]) or s.support_gwangju
+                            new_nh = bool(live["support_nh"]) or s.support_nh
+                            if new_gj != bool(live["support_gwangju"]) or new_nh != bool(live["support_nh"]):
+                                merged_card_cnt += 1
+                                conn.execute(
+                                    """
+                                    UPDATE stores_master
+                                    SET support_gwangju = ?, support_nh = ?, last_updated_at = ?
+                                    WHERE id = ?
+                                    """,
+                                    (1 if new_gj else 0, 1 if new_nh else 0, now, s.id),
+                                )
+                                change_rows.append(
+                                    (
+                                        run_id,
+                                        s.id,
+                                        "merge_card",
+                                        s.name,
+                                        s.category,
+                                        s.sigungu,
+                                        s.address,
+                                        _card_summary_text(new_gj, new_nh),
+                                        "동시 등록 매장 카드사 병합(수동보호 유지)",
+                                    )
+                                )
+                            else:
+                                skipped_cnt += 1
+                            continue
+                        new_gj = bool(live["support_gwangju"]) or s.support_gwangju
+                        new_nh = bool(live["support_nh"]) or s.support_nh
+                        updated_cnt += 1
+                        conn.execute(
+                            """
+                            UPDATE stores_master
+                            SET name = ?, category = ?, raw_category = ?, sigungu = ?, address = ?,
+                                phone = COALESCE(?, phone), business_no = COALESCE(?, business_no),
+                                support_gwangju = ?, support_nh = ?,
+                                status = 'active', deleted_at = NULL, source_note = ?,
+                                last_updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                s.name,
+                                s.category,
+                                s.raw_category,
+                                s.sigungu,
+                                s.address,
+                                s.phone,
+                                s.business_no,
+                                1 if new_gj else 0,
+                                1 if new_nh else 0,
+                                source_note,
+                                now,
+                                s.id,
+                            ),
+                        )
+                        if geo_res is not None and not has_live_manual:
+                            _apply_geo_in_tx(conn, run_id, s, geo_res, now)
+                        change_rows.append(
+                            (
+                                run_id,
+                                s.id,
+                                "update",
+                                s.name,
+                                s.category,
+                                s.sigungu,
+                                s.address,
+                                _card_summary_text(new_gj, new_nh),
+                                "동시 등록 매장 안전 병합",
+                            )
+                        )
+                        continue
+
                     added_cnt += 1
-                elif act.action == "merge_card":
-                    merged_card_cnt += 1
-                else:
-                    updated_cnt += 1
+                    lat = s.latitude
+                    lng = s.longitude
+                    geo_status = "geocoded" if (lat is not None and lng is not None) else ("failed" if geo_res else "pending")
+                    conn.execute(
+                        """
+                        INSERT INTO stores_master (
+                            id, name, category, raw_category, sigungu, address, phone, business_no,
+                            support_gwangju, support_nh, latitude, longitude, status, is_manual_locked,
+                            source_note, geocode_status, geocode_stage, geocode_matched_query,
+                            geocode_fail_reason_code, geocode_fail_reason_detail,
+                            first_seen_at, last_updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            s.id,
+                            s.name,
+                            s.category,
+                            s.raw_category,
+                            s.sigungu,
+                            s.address,
+                            s.phone,
+                            s.business_no,
+                            1 if s.support_gwangju else 0,
+                            1 if s.support_nh else 0,
+                            lat,
+                            lng,
+                            source_note,
+                            geo_status,
+                            geo_res.stage if geo_res else None,
+                            geo_res.matched_query if geo_res else None,
+                            geo_res.fail_reason_code if (geo_res and not geo_res.ok) else "",
+                            geo_res.fail_reason_detail if (geo_res and not geo_res.ok) else "",
+                            now,
+                            now,
+                        ),
+                    )
+                    if geo_res is not None and not geo_res.ok:
+                        _insert_geo_failure_in_tx(conn, run_id, s, geo_res, now)
 
-                conn.execute(
-                    """
-                    UPDATE stores_master
-                    SET name = ?, category = ?, raw_category = ?, sigungu = ?, address = ?,
-                        phone = ?, business_no = ?, support_gwangju = ?, support_nh = ?,
-                        status = 'active', deleted_at = NULL, source_note = ?,
-                        last_updated_at = ?
-                    WHERE id = ?
-                    """,
+                elif act.action in ("update", "merge_card", "restore", "card_strip"):
+                    # 지오코딩 도중 수동편집 보호가 새로 켜진 매장은 덮어쓰기 차단
+                    if live is not None and live["is_manual_locked"]:
+                        if act.action in ("update", "restore", "card_strip") or live["status"] == "deleted":
+                            skipped_cnt += 1
+                            continue
+                        new_gj = bool(live["support_gwangju"]) or s.support_gwangju
+                        new_nh = bool(live["support_nh"]) or s.support_nh
+                        if new_gj == bool(live["support_gwangju"]) and new_nh == bool(live["support_nh"]):
+                            skipped_cnt += 1
+                            continue
+                        merged_card_cnt += 1
+                        conn.execute(
+                            """
+                            UPDATE stores_master
+                            SET support_gwangju = ?, support_nh = ?, last_updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (1 if new_gj else 0, 1 if new_nh else 0, now, s.id),
+                        )
+                        change_rows.append(
+                            (
+                                run_id,
+                                s.id,
+                                "merge_card",
+                                s.name,
+                                s.category,
+                                s.sigungu,
+                                s.address,
+                                _card_summary_text(new_gj, new_nh),
+                                act.detail,
+                            )
+                        )
+                        continue
+
+                    if act.action == "restore":
+                        added_cnt += 1
+                    elif act.action == "merge_card":
+                        merged_card_cnt += 1
+                    else:
+                        updated_cnt += 1
+
+                    conn.execute(
+                        """
+                        UPDATE stores_master
+                        SET name = ?, category = ?, raw_category = ?, sigungu = ?, address = ?,
+                            phone = ?, business_no = ?, support_gwangju = ?, support_nh = ?,
+                            status = 'active', deleted_at = NULL, source_note = ?,
+                            last_updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            s.name,
+                            s.category,
+                            s.raw_category,
+                            s.sigungu,
+                            s.address,
+                            s.phone,
+                            s.business_no,
+                            1 if s.support_gwangju else 0,
+                            1 if s.support_nh else 0,
+                            source_note,
+                            now,
+                            s.id,
+                        ),
+                    )
+                    if geo_res is not None and not has_live_manual:
+                        _apply_geo_in_tx(conn, run_id, s, geo_res, now)
+
+                elif act.action == "remove":
+                    if live is None or live["status"] != "active" or live["is_manual_locked"]:
+                        skipped_cnt += 1
+                        continue
+                    removed_cnt += 1
+                    conn.execute(
+                        """
+                        UPDATE stores_master
+                        SET status = 'deleted', support_gwangju = 0, support_nh = 0,
+                            deleted_at = ?, last_updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (now, now, s.id),
+                    )
+
+                change_rows.append(
                     (
+                        run_id,
+                        s.id,
+                        act.action,
                         s.name,
                         s.category,
-                        s.raw_category,
                         s.sigungu,
                         s.address,
-                        s.phone,
-                        s.business_no,
-                        1 if s.support_gwangju else 0,
-                        1 if s.support_nh else 0,
-                        source_note,
-                        now,
-                        s.id,
-                    ),
+                        _card_summary_text(s.support_gwangju, s.support_nh),
+                        act.detail,
+                    )
                 )
-                if geo_res is not None:
-                    _apply_geo_in_tx(conn, run_id, s, geo_res, now)
 
-            elif act.action == "remove":
-                removed_cnt += 1
-                conn.execute(
+            if change_rows:
+                conn.executemany(
                     """
-                    UPDATE stores_master
-                    SET status = 'deleted', support_gwangju = 0, support_nh = 0,
-                        deleted_at = ?, last_updated_at = ?
-                    WHERE id = ?
+                    INSERT INTO import_run_changes (
+                        run_id, store_id, change_type, name, category, sigungu, address, card_summary, detail
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (now, now, s.id),
+                    change_rows,
                 )
 
-            change_rows.append(
-                (
-                    run_id,
-                    s.id,
-                    act.action,
-                    s.name,
-                    s.category,
-                    s.sigungu,
-                    s.address,
-                    _card_summary_text(s.support_gwangju, s.support_nh),
-                    act.detail,
-                )
-            )
-
-        if change_rows:
-            conn.executemany(
+            totals = conn.execute(
                 """
-                INSERT INTO import_run_changes (
-                    run_id, store_id, change_type, name, category, sigungu, address, card_summary, detail
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                change_rows,
+                SELECT
+                    COUNT(*) AS active_cnt,
+                    SUM(CASE WHEN latitude IS NOT NULL AND longitude IS NOT NULL THEN 1 ELSE 0 END) AS geo_cnt
+                FROM stores_master
+                WHERE status = 'active'
+                """
+            ).fetchone()
+            active_cnt = int(totals["active_cnt"] or 0)
+            geo_cnt = int(totals["geo_cnt"] or 0)
+            fail_cnt = active_cnt - geo_cnt
+
+            changed_total = (
+                added_cnt + updated_cnt + merged_card_cnt + removed_cnt + geo_recovered_on_skip
             )
+            if changed_total > 0:
+                cur_pending = int(db._get_setting(conn, "pending_changes_count", "0") or 0)
+                db._set_setting(conn, "pending_changes_count", str(cur_pending + changed_total), now)
 
-        totals = conn.execute(
-            """
-            SELECT
-                COUNT(*) AS active_cnt,
-                SUM(CASE WHEN latitude IS NOT NULL AND longitude IS NOT NULL THEN 1 ELSE 0 END) AS geo_cnt
-            FROM stores_master
-            WHERE status = 'active'
-            """
-        ).fetchone()
-        active_cnt = int(totals["active_cnt"] or 0)
-        geo_cnt = int(totals["geo_cnt"] or 0)
-        fail_cnt = active_cnt - geo_cnt
-
-        changed_total = added_cnt + updated_cnt + merged_card_cnt + removed_cnt
-        if changed_total > 0:
-            cur_pending = int(db._get_setting(conn, "pending_changes_count", "0") or 0)
-            db._set_setting(conn, "pending_changes_count", str(cur_pending + changed_total), now)
-
-        finished_at = _now_kst_iso()
-        conn.execute(
-            """
-            UPDATE import_runs
-            SET finished_at = ?, status = 'success',
-                added_count = ?, updated_count = ?, merged_card_count = ?,
-                removed_count = ?, skipped_count = ?,
-                total_active_count = ?, geocoded_count = ?, geocode_failed_count = ?,
-                geocode_api_calls = ?, geocode_cache_hits = ?
-            WHERE id = ?
-            """,
-            (
-                finished_at,
-                added_cnt,
-                updated_cnt,
-                merged_card_cnt,
-                removed_cnt,
-                skipped_cnt,
-                active_cnt,
-                geo_cnt,
-                fail_cnt,
-                geo_api_calls,
-                geo_cache_hits,
-                run_id,
-            ),
-        )
+            finished_at = _now_kst_iso()
+            conn.execute(
+                """
+                UPDATE import_runs
+                SET finished_at = ?, status = 'success',
+                    added_count = ?, updated_count = ?, merged_card_count = ?,
+                    removed_count = ?, skipped_count = ?,
+                    total_active_count = ?, geocoded_count = ?, geocode_failed_count = ?,
+                    geocode_api_calls = ?, geocode_cache_hits = ?
+                WHERE id = ?
+                """,
+                (
+                    finished_at,
+                    added_cnt,
+                    updated_cnt,
+                    merged_card_cnt,
+                    removed_cnt,
+                    skipped_cnt,
+                    active_cnt,
+                    geo_cnt,
+                    fail_cnt,
+                    geo_api_calls,
+                    geo_cache_hits,
+                    run_id,
+                ),
+            )
+    except Exception as exc:
+        err_ts = _now_kst_iso()
+        err_msg = str(exc)[:500]
+        with db._lock, db._connect() as conn:
+            conn.execute(
+                """
+                UPDATE import_runs
+                SET finished_at = ?, status = 'failed', error_message = ?
+                WHERE id = ?
+                """,
+                (err_ts, err_msg, run_id),
+            )
+        raise
 
     return {
         "runId": run_id,
