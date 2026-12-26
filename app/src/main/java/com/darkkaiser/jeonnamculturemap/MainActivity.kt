@@ -1,12 +1,17 @@
 package com.darkkaiser.jeonnamculturemap
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamculturemap.ui.main.MainMapViewModel
 import com.darkkaiser.jeonnamculturemap.ui.main.MainScreen
 import com.darkkaiser.jeonnamculturemap.ui.theme.JeonnamCultureMapTheme
@@ -20,6 +25,29 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainMapViewModel = hiltViewModel()
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+            val isSystemDark = isSystemInDarkTheme()
+            val darkTheme = when (themeMode) {
+                AppThemeMode.SYSTEM -> isSystemDark
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+            }
+
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                )
+                onDispose {}
+            }
+
             JeonnamCultureMapTheme(themeMode = themeMode) {
                 MainScreen(viewModel = viewModel)
             }

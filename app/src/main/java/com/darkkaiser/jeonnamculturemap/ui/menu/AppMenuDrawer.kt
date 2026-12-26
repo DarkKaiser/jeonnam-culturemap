@@ -2,10 +2,12 @@ package com.darkkaiser.jeonnamculturemap.ui.menu
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +30,7 @@ import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
 import com.darkkaiser.jeonnamculturemap.domain.model.ExternalMapPreference
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppMenuDrawer(
     bookmarkCount: Int,
@@ -45,6 +48,7 @@ fun AppMenuDrawer(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(16.dp),
         ) {
             Text(
@@ -80,7 +84,10 @@ fun AppMenuDrawer(
 
             Text("내 발급 카드사 기본 필터", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 CardIssuerFilter.entries.forEach { issuer ->
                     FilterChip(
                         selected = cardIssuer == issuer,
@@ -93,7 +100,10 @@ fun AppMenuDrawer(
             Spacer(modifier = Modifier.height(12.dp))
             Text("화면 테마", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 AppThemeMode.entries.forEach { mode ->
                     FilterChip(
                         selected = themeMode == mode,
@@ -106,7 +116,10 @@ fun AppMenuDrawer(
             Spacer(modifier = Modifier.height(12.dp))
             Text("길찾기 기본 지도 앱", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 ExternalMapPreference.entries.forEach { pref ->
                     FilterChip(
                         selected = externalMapPref == pref,

@@ -251,9 +251,9 @@ fun KakaoMapContainer(
                                     kakaoMapRef = kakaoMap
                                     runCatching {
                                         kakaoMap.logo?.setPosition(
-                                            MapGravity.BOTTOM or MapGravity.CENTER_HORIZONTAL,
-                                            0f,
-                                            6f * density,
+                                            MapGravity.BOTTOM or MapGravity.LEFT,
+                                            12f * density,
+                                            10f * density,
                                         )
                                     }
                                     overlayController.attachClickListener(kakaoMap)
