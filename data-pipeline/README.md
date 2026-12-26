@@ -22,6 +22,7 @@ data-pipeline/
 │   ├── store_db.py                         # SQLite WAL 마스터 DB, CRUD, 정책설정, CSV/Excel 내보내기
 │   ├── builder.py                          # stores.json.gz -> manifest.json 원자적 번들 빌더
 │   ├── admin_auth.py                       # PBKDF2-SHA256, 세션 쿠키, CSRF, 브루트포스 잠금
+│   ├── admin_routes.py                     # 관리자 API 도메인별 라우트 핸들러 믹스인 및 로그 스트리밍
 │   ├── admin_server.py                     # 내부 LAN 관리자 HTTP 서버 (:18091)
 │   ├── server.py                           # 공개 정적 번들 HTTP 서버 (:18090) 및 메인 엔트리포인트
 │   ├── logging_config.py                   # KST 자정 일자·용량 하이브리드 로테이션 로거

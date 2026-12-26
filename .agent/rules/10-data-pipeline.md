@@ -21,11 +21,11 @@ globs: data-pipeline/**
 - CSV/Excel 내보내기 시 수식 인젝션 방지를 위해 `_sanitize_cell()`(`=`, `+`, `-`, `@`, `\t`, `\r` 접두사 처리)을 반드시 적용합니다.
 
 ## 원자적 번들 빌드 및 배포 규칙 (`builder.py`)
-- `build_atomic_bundle()`은 `stores.json.gz.<pid>.tmp` 작성 → `fsync` → GZIP 복원 건수 검증 → `manifest.json.<pid>.tmp` 작성 후 **`os.replace(data_tmp, data_path)`를 먼저, `os.replace(manifest_tmp, manifest_path)`를 마지막에** 수행하는 순서를 절대 바꾸지 않습니다.
+- `build_atomic_bundle()`은 `stores.json.gz.<pid>.<tid>.<nonce>.tmp` 작성 → `fsync` → GZIP 복원 건수 검증 → `manifest.json.<pid>.<tid>.<nonce>.tmp` 작성 후 **`os.replace(data_tmp, data_path)`를 먼저, `os.replace(manifest_tmp, manifest_path)`를 마지막에** 수행하는 순서를 절대 바꾸지 않습니다.
 - 번들 내 `stores.json.gz`는 `NormalizedStore.to_bundle_dict()`만 사용하며 `business_no`를 제외합니다.
 
 ## 관리자 인증·보안 및 프론트엔드(`admin_ui/`) 규칙
 - 인증은 `admin_auth.py`의 PBKDF2-SHA256(`260,000`회) + `hmac.compare_digest` + 세션 쿠키(`culturemap_admin_session`) + 브루트포스 잠금을 유지합니다.
 - 모든 상태 변경 API(`POST`/`PUT`/`DELETE`)는 세션 검증과 `X-CSRF-Token` 헤더 검증을 통과해야 합니다.
-- `admin_ui/`는 빌드 도구 없는 바닐라 HTML/CSS/JS로 유지합니다. 동적 문자열을 `innerHTML`에 삽입할 때는 반드시 `esc()` 이스케이프를 적용하고, 모든 API 호출은 `app.js`의 `api()` 헬퍼를 경유합니다.
+- `admin_ui/`는 빌드 도구 없는 바닐라 HTML/CSS/JS(ES Modules)로 유지합니다. 동적 문자열을 `innerHTML`에 삽입할 때는 반드시 `admin-ui.js`의 `esc()` 이스케이프를 적용하고, 모든 API 호출은 `admin-api.js`의 `api()` 헬퍼를 경유합니다.
 - Docker 빌드는 프로젝트 루트 컨텍스트(`docker build -f data-pipeline/Dockerfile .`)를 기준으로 동작하며 `builder` 스테이지 pytest 통과가 필수이므로, 코드 변경 시 `tests/` 단위·E2E 테스트를 함께 갱신합니다.
