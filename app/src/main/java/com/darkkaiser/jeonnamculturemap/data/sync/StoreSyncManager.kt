@@ -23,9 +23,12 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import javax.inject.Inject
@@ -66,6 +69,8 @@ class StoreSyncManager(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = System::currentTimeMillis,
     private val maxBundleBytes: Long = DEFAULT_MAX_BUNDLE_BYTES,
+    private val maxManifestBytes: Long = DEFAULT_MAX_MANIFEST_BYTES,
+    private val maxUncompressedBytes: Long = DEFAULT_MAX_UNCOMPRESSED_BYTES,
     private val tempDir: File? = null,
 ) {
     private val syncMutex = Mutex()
@@ -192,7 +197,9 @@ class StoreSyncManager(
 
                 val dtos = FileInputStream(bundle.file).use { fis ->
                     GZIPInputStream(fis).use { gz ->
-                        json.decodeFromStream<List<StoreJsonDto>>(gz)
+                        BoundedInputStream(gz, maxUncompressedBytes).use { bounded ->
+                            json.decodeFromStream<List<StoreJsonDto>>(bounded)
+                        }
                     }
                 }
                 if (dtos.isEmpty()) {
@@ -259,14 +266,72 @@ class StoreSyncManager(
             reqBuilder.header("If-None-Match", ifNoneMatch)
         }
         return okHttpClient.newCall(reqBuilder.build()).executeCancellable { resp ->
+            val finalUrl = resp.request.url
+            if (!isSameOrigin(manifestHttpUrl, finalUrl)) {
+                return@executeCancellable ManifestFetchResult.Failure(
+                    "허용되지 않은 메타데이터 리다이렉트 출처입니다: ${finalUrl.host}",
+                )
+            }
             val etag = resp.header("ETag")?.trim().orEmpty()
             if (resp.code == 304) return@executeCancellable ManifestFetchResult.NotModified(etag)
             if (!resp.isSuccessful) {
                 return@executeCancellable ManifestFetchResult.Failure("메타데이터 조회 실패 (HTTP ${resp.code})")
             }
-            val body = resp.body?.string()
+            val responseBody = resp.body
                 ?: return@executeCancellable ManifestFetchResult.Failure("메타데이터 응답이 비어 있습니다.")
+            if (responseBody.contentLength() > maxManifestBytes) {
+                return@executeCancellable ManifestFetchResult.Failure("메타데이터 크기 상한 초과")
+            }
+            val body = readLimitedUtf8(responseBody.byteStream(), maxManifestBytes)
+                ?: return@executeCancellable ManifestFetchResult.Failure("메타데이터 크기 상한 초과")
             ManifestFetchResult.Success(json.decodeFromString<RemoteManifestDto>(body), etag)
+        }
+    }
+
+    private fun readLimitedUtf8(input: InputStream, maxBytes: Long): String? {
+        val output = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0L
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) return null
+                output.write(buf, 0, read)
+            }
+        }
+        return output.toString(Charsets.UTF_8.name())
+    }
+
+    private class BoundedInputStream(
+        input: InputStream,
+        private val maxBytes: Long,
+    ) : FilterInputStream(input) {
+        private var readBytes: Long = 0L
+
+        override fun read(): Int {
+            val value = super.read()
+            if (value != -1) {
+                readBytes += 1
+                checkLimit()
+            }
+            return value
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = super.read(b, off, len)
+            if (count > 0) {
+                readBytes += count
+                checkLimit()
+            }
+            return count
+        }
+
+        private fun checkLimit() {
+            if (readBytes > maxBytes) {
+                throw IllegalStateException("압축 해제 데이터 크기 상한 초과")
+            }
         }
     }
 
@@ -353,6 +418,8 @@ class StoreSyncManager(
         const val SEED_VERSION = "seed-v1"
         const val SUPPORTED_SCHEMA_VERSION = 1
         const val DEFAULT_MAX_BUNDLE_BYTES = 20L * 1024L * 1024L
+        const val DEFAULT_MAX_MANIFEST_BYTES = 1L * 1024L * 1024L
+        const val DEFAULT_MAX_UNCOMPRESSED_BYTES = 100L * 1024L * 1024L
         private const val PROGRESS_MIN_BYTES_STEP = 64L * 1024L
         private const val PROGRESS_MIN_INTERVAL_MS = 50L
     }

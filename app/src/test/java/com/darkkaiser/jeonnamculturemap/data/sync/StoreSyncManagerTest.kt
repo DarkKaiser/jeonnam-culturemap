@@ -222,4 +222,122 @@ class StoreSyncManagerTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `매니페스트 조회가 외부 출처로 리다이렉트되면 동기화를 거부한다`() = runTest {
+        val originServer = MockWebServer()
+        val externalServer = MockWebServer()
+        originServer.start()
+        externalServer.start()
+        try {
+            originServer.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", externalServer.url("/manifest.json").toString()),
+            )
+            externalServer.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"schemaVersion":1,"version":"v-evil","policyInfo":{"noticeBanner":"위조 공지"}}"""),
+            )
+
+            val metaStore = FakeMetaStore()
+            val manager = StoreSyncManager(
+                localWriter = FakeWriter(),
+                metadataStore = metaStore,
+                seedProvider = object : SeedJsonProvider {
+                    override suspend fun readSeedJson(): String = "[]"
+                },
+                okHttpClient = OkHttpClient(),
+                json = Json { ignoreUnknownKeys = true },
+                manifestUrl = originServer.url("/manifest.json").toString(),
+            )
+
+            val res = manager.syncFromRemote(force = true)
+            assertTrue(res is SyncResult.Failed)
+            assertTrue((res as SyncResult.Failed).message.contains("리다이렉트"))
+            assertEquals("", metaStore.currentPolicy().noticeBanner)
+        } finally {
+            originServer.shutdown()
+            externalServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `매니페스트 응답 크기가 상한을 초과하면 동기화를 거부한다`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val oversizedManifest = """{"schemaVersion":1,"version":"v1","noticeBanner":"${"A".repeat(2048)}"}"""
+            server.enqueue(MockResponse().setResponseCode(200).setBody(oversizedManifest))
+
+            val manager = StoreSyncManager(
+                localWriter = FakeWriter(),
+                metadataStore = FakeMetaStore(),
+                seedProvider = object : SeedJsonProvider {
+                    override suspend fun readSeedJson(): String = "[]"
+                },
+                okHttpClient = OkHttpClient(),
+                json = Json { ignoreUnknownKeys = true },
+                manifestUrl = server.url("/manifest.json").toString(),
+                maxManifestBytes = 512L,
+            )
+
+            val res = manager.syncFromRemote(force = true)
+            assertTrue(res is SyncResult.Failed)
+            assertTrue((res as SyncResult.Failed).message.contains("크기 상한"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `GZIP 압축 해제 크기가 상한을 초과하면 동기화를 거부한다`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val largeStoresJson = buildString {
+                append('[')
+                repeat(50) { idx ->
+                    if (idx > 0) append(',')
+                    append("""{"id":"s$idx","name":"${"가".repeat(40)}-$idx","sigungu":"순천시","address":"전라남도 순천시"}""")
+                }
+                append(']')
+            }
+            val gz = gzipBytes(largeStoresJson)
+            val hash = sha256(gz)
+            val manifestJson = """
+                {
+                  "schemaVersion": 1,
+                  "version": "20261227-3",
+                  "totalCount": 50,
+                  "dataFile": "stores.json.gz",
+                  "sha256": "$hash"
+                }
+            """.trimIndent()
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody(manifestJson))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gz)))
+
+            val writer = FakeWriter()
+            val manager = StoreSyncManager(
+                localWriter = writer,
+                metadataStore = FakeMetaStore(),
+                seedProvider = object : SeedJsonProvider {
+                    override suspend fun readSeedJson(): String = "[]"
+                },
+                okHttpClient = OkHttpClient(),
+                json = Json { ignoreUnknownKeys = true },
+                manifestUrl = server.url("/manifest.json").toString(),
+                maxUncompressedBytes = 1024L,
+            )
+
+            val res = manager.syncFromRemote(force = true)
+            assertTrue(res is SyncResult.Failed)
+            assertTrue((res as SyncResult.Failed).message.contains("압축 해제"))
+            assertEquals(0, writer.items.size)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

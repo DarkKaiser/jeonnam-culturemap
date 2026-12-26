@@ -350,6 +350,28 @@ class StoreRepositoryImpl @Inject constructor(
             )
         }
 
+    override fun observeBookmarkedIds(): Flow<Set<String>> =
+        userActivityDao.observeBookmarkedIds().map { it.toHashSet() }
+
+    override fun observeStoresByIds(ids: List<String>): Flow<Map<String, Store>> {
+        val uniqueIds = ids.distinct()
+        if (uniqueIds.isEmpty()) return flowOf(emptyMap())
+        val entitiesFlow: Flow<List<StoreEntity>> = if (uniqueIds.size <= SQL_BIND_CHUNK_SIZE) {
+            storeDao.observeStoresByIds(uniqueIds)
+        } else {
+            val chunkFlows = uniqueIds.chunked(SQL_BIND_CHUNK_SIZE).map { chunk ->
+                storeDao.observeStoresByIds(chunk)
+            }
+            combine(chunkFlows) { chunkLists -> chunkLists.flatMap { it } }
+        }
+        return combine(entitiesFlow, userActivityDao.observeBookmarkedIds()) { entities, bookmarkIds ->
+            val bookmarkSet = bookmarkIds.toHashSet()
+            entities.associate { entity ->
+                entity.id to entity.toDomain(isBookmarked = entity.id in bookmarkSet)
+            }
+        }
+    }
+
     override fun observeBookmarkedStores(): Flow<List<Store>> =
         userActivityDao.observeBookmarkedIds().flatMapLatest { ids ->
             if (ids.isEmpty()) {

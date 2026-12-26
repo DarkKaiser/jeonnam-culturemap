@@ -57,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,8 +101,18 @@ fun StoreDetailSheet(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var noteDraft by rememberSaveable(store.id, note) { mutableStateOf(note) }
-    var showUnsavedDialog by rememberSaveable(store.id) { mutableStateOf(false) }
+    var noteDraft by rememberSaveable(store.id) { mutableStateOf(note) }
+    var lastObservedNote by rememberSaveable(store.id) { mutableStateOf(note) }
+    var pendingCloseAction by rememberSaveable(store.id) { mutableStateOf<PendingSheetCloseAction?>(null) }
+
+    LaunchedEffect(store.id, note) {
+        if (note != lastObservedNote) {
+            if (noteDraft.trim() == lastObservedNote.trim()) {
+                noteDraft = note
+            }
+            lastObservedNote = note
+        }
+    }
 
     val hasUnsavedNote = noteDraft.trim() != note.trim()
     val currentHasUnsavedNote by rememberUpdatedState(hasUnsavedNote)
@@ -115,7 +126,7 @@ fun StoreDetailSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { targetValue ->
             if (targetValue == SheetValue.Hidden && currentHasUnsavedNote) {
-                showUnsavedDialog = true
+                pendingCloseAction = PendingSheetCloseAction.DISMISS
                 false
             } else {
                 true
@@ -144,7 +155,7 @@ fun StoreDetailSheet(
     ModalBottomSheet(
         onDismissRequest = {
             if (hasUnsavedNote) {
-                showUnsavedDialog = true
+                pendingCloseAction = PendingSheetCloseAction.DISMISS
             } else {
                 onDismiss()
             }
@@ -459,7 +470,13 @@ fun StoreDetailSheet(
                     if (onViewOnMap != null) {
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
-                            onClick = onViewOnMap,
+                            onClick = {
+                                if (hasUnsavedNote) {
+                                    pendingCloseAction = PendingSheetCloseAction.VIEW_ON_MAP
+                                } else {
+                                    onViewOnMap()
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(Icons.Outlined.Map, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -629,21 +646,35 @@ fun StoreDetailSheet(
         }
     }
 
-    if (showUnsavedDialog) {
+    pendingCloseAction?.let { action ->
+        val isMovingToMap = action == PendingSheetCloseAction.VIEW_ON_MAP && onViewOnMap != null
+        val finishAction: () -> Unit = {
+            pendingCloseAction = null
+            if (isMovingToMap) {
+                onViewOnMap?.invoke()
+            } else {
+                onDismiss()
+            }
+        }
         AlertDialog(
-            onDismissRequest = { showUnsavedDialog = false },
+            onDismissRequest = { pendingCloseAction = null },
             title = { Text("작성 중인 메모가 있습니다") },
-            text = { Text("변경한 매장 메모를 저장하지 않고 닫으시겠습니까?") },
+            text = {
+                Text(
+                    if (isMovingToMap) {
+                        "변경한 매장 메모를 저장하지 않고 지도로 이동하시겠습니까?"
+                    } else {
+                        "변경한 매장 메모를 저장하지 않고 닫으시겠습니까?"
+                    },
+                )
+            },
             confirmButton = {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     TextButton(
-                        onClick = {
-                            showUnsavedDialog = false
-                            onDismiss()
-                        },
+                        onClick = finishAction,
                     ) {
                         Text(
                             text = "저장 안 함",
@@ -652,20 +683,24 @@ fun StoreDetailSheet(
                     }
                     TextButton(
                         onClick = {
-                            showUnsavedDialog = false
                             onSaveNote(noteDraft)
-                            onDismiss()
+                            finishAction()
                         },
                     ) {
-                        Text("저장 후 닫기")
+                        Text(if (isMovingToMap) "저장 후 이동" else "저장 후 닫기")
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showUnsavedDialog = false }) {
+                TextButton(onClick = { pendingCloseAction = null }) {
                     Text("계속 작성")
                 }
             },
         )
     }
+}
+
+private enum class PendingSheetCloseAction {
+    DISMISS,
+    VIEW_ON_MAP,
 }

@@ -26,10 +26,24 @@ private val Context.appPrefsDataStore: DataStore<Preferences> by preferencesData
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
+interface AppPreferences {
+    val themeModeFlow: Flow<AppThemeMode>
+    val externalMapPreferenceFlow: Flow<ExternalMapPreference>
+    val mapVisualStyleFlow: Flow<MapVisualStyle>
+    val cardIssuerFilterFlow: Flow<CardIssuerFilter>
+    val travelModeFlow: Flow<TravelMode>
+
+    suspend fun setThemeMode(mode: AppThemeMode)
+    suspend fun setExternalMapPreference(pref: ExternalMapPreference)
+    suspend fun setMapVisualStyle(style: MapVisualStyle)
+    suspend fun setCardIssuerFilter(filter: CardIssuerFilter)
+    suspend fun setTravelMode(mode: TravelMode)
+}
+
 @Singleton
 class AppPreferencesStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
-) {
+) : AppPreferences {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val EXTERNAL_MAP = stringPreferencesKey("external_map")
@@ -42,43 +56,43 @@ class AppPreferencesStore @Inject constructor(
         if (e is IOException) emit(emptyPreferences()) else throw e
     }
 
-    val themeModeFlow: Flow<AppThemeMode> = safeData.map { prefs ->
+    override val themeModeFlow: Flow<AppThemeMode> = safeData.map { prefs ->
         AppThemeMode.fromCode(prefs[Keys.THEME_MODE])
     }
 
-    val externalMapPreferenceFlow: Flow<ExternalMapPreference> = safeData.map { prefs ->
+    override val externalMapPreferenceFlow: Flow<ExternalMapPreference> = safeData.map { prefs ->
         ExternalMapPreference.fromCode(prefs[Keys.EXTERNAL_MAP])
     }
 
-    val mapVisualStyleFlow: Flow<MapVisualStyle> = safeData.map { prefs ->
+    override val mapVisualStyleFlow: Flow<MapVisualStyle> = safeData.map { prefs ->
         MapVisualStyle.fromCode(prefs[Keys.MAP_VISUAL_STYLE])
     }
 
-    val cardIssuerFilterFlow: Flow<CardIssuerFilter> = safeData.map { prefs ->
+    override val cardIssuerFilterFlow: Flow<CardIssuerFilter> = safeData.map { prefs ->
         CardIssuerFilter.fromCode(prefs[Keys.CARD_ISSUER_FILTER])
     }
 
-    val travelModeFlow: Flow<TravelMode> = safeData.map { prefs ->
+    override val travelModeFlow: Flow<TravelMode> = safeData.map { prefs ->
         TravelMode.fromCode(prefs[Keys.TRAVEL_MODE])
     }
 
-    suspend fun setThemeMode(mode: AppThemeMode) {
+    override suspend fun setThemeMode(mode: AppThemeMode) {
         context.appPrefsDataStore.edit { it[Keys.THEME_MODE] = mode.code }
     }
 
-    suspend fun setExternalMapPreference(pref: ExternalMapPreference) {
+    override suspend fun setExternalMapPreference(pref: ExternalMapPreference) {
         context.appPrefsDataStore.edit { it[Keys.EXTERNAL_MAP] = pref.code }
     }
 
-    suspend fun setMapVisualStyle(style: MapVisualStyle) {
+    override suspend fun setMapVisualStyle(style: MapVisualStyle) {
         context.appPrefsDataStore.edit { it[Keys.MAP_VISUAL_STYLE] = style.code }
     }
 
-    suspend fun setCardIssuerFilter(filter: CardIssuerFilter) {
+    override suspend fun setCardIssuerFilter(filter: CardIssuerFilter) {
         context.appPrefsDataStore.edit { it[Keys.CARD_ISSUER_FILTER] = filter.code }
     }
 
-    suspend fun setTravelMode(mode: TravelMode) {
+    override suspend fun setTravelMode(mode: TravelMode) {
         context.appPrefsDataStore.edit { it[Keys.TRAVEL_MODE] = mode.code }
     }
 }

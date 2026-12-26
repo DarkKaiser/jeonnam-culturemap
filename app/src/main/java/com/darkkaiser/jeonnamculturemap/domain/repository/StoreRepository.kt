@@ -53,6 +53,8 @@ interface StoreRepository {
     ): Flow<Int>
 
     fun observeDatasetStats(): Flow<DatasetStats>
+    fun observeBookmarkedIds(): Flow<Set<String>>
+    fun observeStoresByIds(ids: List<String>): Flow<Map<String, Store>>
     fun observeBookmarkedStores(): Flow<List<Store>>
     fun observeBookmarkCount(): Flow<Int>
     fun observeStoreNotes(): Flow<Map<String, String>>

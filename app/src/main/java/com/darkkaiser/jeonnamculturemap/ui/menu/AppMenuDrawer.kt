@@ -25,6 +25,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,9 +34,13 @@ import com.darkkaiser.jeonnamculturemap.BuildConfig
 import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
 import com.darkkaiser.jeonnamculturemap.domain.model.ExternalMapPreference
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val DrawerSyncTimeFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM.dd HH:mm", Locale.KOREA)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -89,16 +94,20 @@ fun AppMenuDrawer(
                 onClick = onOpenBookmarks,
                 icon = { Icon(Icons.Outlined.BookmarkBorder, contentDescription = null) },
             )
-            val syncSubtitle = if (isSyncing) {
-                "최신 사용처 데이터 확인 중..."
-            } else {
-                val versionLabel = syncVersion.ifBlank { "내장 시드" }
-                val timeLabel = if (lastSyncedAtMillis > 0L) {
-                    SimpleDateFormat("MM.dd HH:mm", Locale.KOREA).format(Date(lastSyncedAtMillis))
+            val syncSubtitle = remember(isSyncing, syncVersion, totalStoreCount, lastSyncedAtMillis) {
+                if (isSyncing) {
+                    "최신 사용처 데이터 확인 중..."
                 } else {
-                    "미확인"
+                    val versionLabel = syncVersion.ifBlank { "내장 시드" }
+                    val timeLabel = if (lastSyncedAtMillis > 0L) {
+                        Instant.ofEpochMilli(lastSyncedAtMillis)
+                            .atZone(ZoneId.systemDefault())
+                            .format(DrawerSyncTimeFormatter)
+                    } else {
+                        "미확인"
+                    }
+                    "$versionLabel · ${totalStoreCount}곳 · $timeLabel"
                 }
-                "$versionLabel · ${totalStoreCount}곳 · $timeLabel"
             }
             NavigationDrawerItem(
                 label = {

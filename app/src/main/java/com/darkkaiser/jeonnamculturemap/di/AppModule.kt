@@ -7,6 +7,8 @@ import com.darkkaiser.jeonnamculturemap.data.local.AppDatabase
 import com.darkkaiser.jeonnamculturemap.data.local.UserActivityDatabase
 import com.darkkaiser.jeonnamculturemap.data.local.dao.StoreDao
 import com.darkkaiser.jeonnamculturemap.data.local.dao.UserActivityDao
+import com.darkkaiser.jeonnamculturemap.data.preferences.AppPreferences
+import com.darkkaiser.jeonnamculturemap.data.preferences.AppPreferencesStore
 import com.darkkaiser.jeonnamculturemap.data.repository.StoreRepositoryImpl
 import com.darkkaiser.jeonnamculturemap.data.sync.AssetSeedJsonProvider
 import com.darkkaiser.jeonnamculturemap.data.sync.DataStoreSyncMetadataStore
@@ -22,10 +24,17 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
+import javax.inject.Qualifier
 import javax.inject.Singleton
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class DefaultDispatcher
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -45,11 +54,19 @@ abstract class RepositoryBindingsModule {
     @Binds
     @Singleton
     abstract fun bindSyncMetadataStore(impl: DataStoreSyncMetadataStore): SyncMetadataStore
+
+    @Binds
+    @Singleton
+    abstract fun bindAppPreferences(impl: AppPreferencesStore): AppPreferences
 }
 
 @Module
 @InstallIn(SingletonComponent::class)
 object AppModule {
+
+    @Provides
+    @DefaultDispatcher
+    fun provideDefaultDispatcher(): CoroutineDispatcher = Dispatchers.Default
 
     @Provides
     @Singleton

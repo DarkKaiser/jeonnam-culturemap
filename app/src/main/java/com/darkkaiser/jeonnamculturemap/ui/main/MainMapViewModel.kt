@@ -3,11 +3,12 @@ package com.darkkaiser.jeonnamculturemap.ui.main
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.darkkaiser.jeonnamculturemap.data.preferences.AppPreferencesStore
+import com.darkkaiser.jeonnamculturemap.data.preferences.AppPreferences
 import com.darkkaiser.jeonnamculturemap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamculturemap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamculturemap.data.sync.SyncResult
 import com.darkkaiser.jeonnamculturemap.data.sync.SyncStage
+import com.darkkaiser.jeonnamculturemap.di.DefaultDispatcher
 import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamculturemap.domain.model.BookmarkSortOption
 import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
@@ -31,6 +32,7 @@ import com.darkkaiser.jeonnamculturemap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamculturemap.domain.util.StoreClusterer
 import com.darkkaiser.jeonnamculturemap.domain.util.ZoomDisplayPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -42,6 +44,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -68,7 +71,7 @@ data class ZoomStepCommand(
 )
 
 private data class MapFilterState(
-    val bounds: GeoBounds,
+    val bounds: GeoBounds?,
     val query: String,
     val categories: Set<StoreCategory>,
     val sigungu: String?,
@@ -88,8 +91,9 @@ private data class RegionFilterState(
 @HiltViewModel
 class MainMapViewModel @Inject constructor(
     private val repository: StoreRepository,
-    private val prefs: AppPreferencesStore,
+    private val prefs: AppPreferences,
     private val savedStateHandle: SavedStateHandle,
+    @param:DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     private val commandIdGen = AtomicLong(1L)
@@ -123,7 +127,7 @@ class MainMapViewModel @Inject constructor(
         if (lat != null && lng != null && zoom != null) CameraPositionState(lat, lng, zoom) else null
     }
 
-    private val _bounds = MutableStateFlow(GeoBounds.JEONNAM_DEFAULT)
+    private val _bounds = MutableStateFlow<GeoBounds?>(null)
     private val _zoom = MutableStateFlow(restoredCameraPosition?.zoom ?: JeonnamSigungu.DEFAULT_ZOOM)
     private val _lastCameraPosition = MutableStateFlow(restoredCameraPosition)
     val lastCameraPosition: StateFlow<CameraPositionState?> = _lastCameraPosition.asStateFlow()
@@ -158,14 +162,10 @@ class MainMapViewModel @Inject constructor(
     val userLocation: StateFlow<LatLngPoint?> = _userLocation.asStateFlow()
 
     private val _previewStore = MutableStateFlow<Store?>(null)
-    val previewStore: StateFlow<Store?> = combine(_previewStore, _userLocation) { store, loc ->
-        store?.withDistanceFrom(loc)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val previewStore: StateFlow<Store?> = observeLiveStore(_previewStore)
 
     private val _detailStore = MutableStateFlow<Store?>(null)
-    val selectedStore: StateFlow<Store?> = combine(_detailStore, _userLocation) { store, loc ->
-        store?.withDistanceFrom(loc)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val selectedStore: StateFlow<Store?> = observeLiveStore(_detailStore)
 
     /** 지도 위 강조 핀으로 표시할 매장(상세 시트 우선, 없으면 하단 프리뷰 카드 매장) */
     val highlightedStore: StateFlow<Store?> = combine(selectedStore, previewStore) { detail, preview ->
@@ -173,7 +173,40 @@ class MainMapViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _selectedBuildingGroup = MutableStateFlow<SameLocationGroup?>(null)
-    val selectedBuildingGroup: StateFlow<SameLocationGroup?> = _selectedBuildingGroup.asStateFlow()
+    val selectedBuildingGroup: StateFlow<SameLocationGroup?> = _selectedBuildingGroup.flatMapLatest { group ->
+        if (group == null) {
+            flowOf(null)
+        } else {
+            val ids = group.stores.map { it.id }
+            combine(
+                repository.observeStoresByIds(ids),
+                repository.observeBookmarkedIds(),
+                _userLocation,
+            ) { byId, bookmarkedIds, loc ->
+                val refreshed = group.stores.map { snapshot ->
+                    val latest = byId[snapshot.id] ?: snapshot
+                    latest.copy(isBookmarked = snapshot.id in bookmarkedIds).withDistanceFrom(loc)
+                }
+                group.copy(stores = refreshed)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private fun observeLiveStore(source: StateFlow<Store?>): StateFlow<Store?> =
+        source.flatMapLatest { snapshot ->
+            if (snapshot == null) {
+                flowOf(null)
+            } else {
+                combine(
+                    repository.observeStoresByIds(listOf(snapshot.id)),
+                    repository.observeBookmarkedIds(),
+                    _userLocation,
+                ) { byId, bookmarkedIds, loc ->
+                    val latest = byId[snapshot.id] ?: snapshot
+                    latest.copy(isBookmarked = snapshot.id in bookmarkedIds).withDistanceFrom(loc)
+                }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _pendingCameraCommand = MutableStateFlow<CameraMoveCommand?>(null)
     val pendingCameraCommand: StateFlow<CameraMoveCommand?> = _pendingCameraCommand.asStateFlow()
@@ -259,7 +292,7 @@ class MainMapViewModel @Inject constructor(
             )
             BookmarkSortOption.NAME -> withDist.sortedBy { it.name }
         }
-    }.flowOn(Dispatchers.Default).stateIn(
+    }.flowOn(defaultDispatcher).stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList(),
@@ -300,7 +333,7 @@ class MainMapViewModel @Inject constructor(
     }.distinctUntilChanged()
 
     private val debouncedFilter = combine(
-        _bounds.debounce(250),
+        _bounds.debounce { if (it == null) 0L else 250L },
         debouncedRegionFilter,
     ) { bounds, region ->
         MapFilterState(
@@ -315,8 +348,9 @@ class MainMapViewModel @Inject constructor(
 
     val storesInBounds: StateFlow<List<Store>> = combine(
         debouncedFilter.flatMapLatest { f ->
+            val bounds = f.bounds ?: return@flatMapLatest flowOf(emptyList())
             repository.observeStoresInBounds(
-                bounds = f.bounds,
+                bounds = bounds,
                 query = f.query,
                 categories = f.categories,
                 sigungu = f.sigungu,
@@ -345,7 +379,7 @@ class MainMapViewModel @Inject constructor(
             )
             SortOption.NAME -> withDist.sortedBy { it.name }
         }
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(defaultDispatcher).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val sigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedRegionFilter.flatMapLatest { f ->
         repository.observeSigunguCounts(
@@ -411,11 +445,11 @@ class MainMapViewModel @Inject constructor(
 
     val coordinateGroups: StateFlow<List<SameLocationGroup>> = combine(storesInBounds, displayMode) { list, mode ->
         if (mode == MapDisplayMode.INDIVIDUAL_PIN) StoreClusterer.groupSameLocations(list) else emptyList()
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(defaultDispatcher).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val clusterItems: StateFlow<List<ClusterItem>> = combine(storesInBounds, _zoom, displayMode) { list, z, mode ->
         if (mode == MapDisplayMode.CLUSTER) StoreClusterer.cluster(list, z) else emptyList()
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(defaultDispatcher).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val searchResults: StateFlow<List<Store>> = combine(
         _searchQuery.debounce(150),
@@ -457,7 +491,7 @@ class MainMapViewModel @Inject constructor(
                 s.copy(distanceMeters = d)
             }
         }
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(defaultDispatcher).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private data class SearchParams(
         val query: String,
@@ -489,49 +523,52 @@ class MainMapViewModel @Inject constructor(
         viewModelScope.launch {
             _isSyncing.value = true
             _isManualSyncing.value = force
-            _syncProgress.value = SyncProgress(
-                stage = SyncStage.CHECKING_MANIFEST,
-                progress = 0f,
-                message = "최신 사용처 데이터 확인 중...",
-                isIndeterminate = true,
-            )
-            _syncStatusMessage.value = null
-            _isSyncStatusError.value = false
-            val res = repository.syncFromRemote(force = force) { _syncProgress.value = it }
-            when (res) {
-                is SyncResult.Updated -> {
-                    val msg = "최신 사용처 ${res.totalCount}곳 동기화 완료 (${res.version})"
-                    _syncStatusMessage.value = msg
-                    _syncNoticeMessage.value = msg
-                    _isSyncStatusError.value = false
-                }
-                is SyncResult.UpToDate -> {
-                    if (force) {
-                        val msg = "이미 최신 사용처 데이터입니다."
+            try {
+                _syncProgress.value = SyncProgress(
+                    stage = SyncStage.CHECKING_MANIFEST,
+                    progress = 0f,
+                    message = "최신 사용처 데이터 확인 중...",
+                    isIndeterminate = true,
+                )
+                _syncStatusMessage.value = null
+                _isSyncStatusError.value = false
+                val res = repository.syncFromRemote(force = force) { _syncProgress.value = it }
+                when (res) {
+                    is SyncResult.Updated -> {
+                        val msg = "최신 사용처 ${res.totalCount}곳 동기화 완료 (${res.version})"
                         _syncStatusMessage.value = msg
                         _syncNoticeMessage.value = msg
+                        _isSyncStatusError.value = false
                     }
-                    _isSyncStatusError.value = false
-                }
-                is SyncResult.SkippedNotConfigured -> {
-                    if (force) {
-                        val msg = "동기화 서버 URL이 설정되지 않아 내장 데이터를 사용 중입니다."
-                        _syncStatusMessage.value = msg
-                        _syncNoticeMessage.value = msg
+                    is SyncResult.UpToDate -> {
+                        if (force) {
+                            val msg = "이미 최신 사용처 데이터입니다."
+                            _syncStatusMessage.value = msg
+                            _syncNoticeMessage.value = msg
+                        }
+                        _isSyncStatusError.value = false
                     }
-                    _isSyncStatusError.value = false
-                }
-                is SyncResult.Failed -> {
-                    _syncStatusMessage.value = res.message
-                    if (force) {
-                        _syncNoticeMessage.value = res.message
+                    is SyncResult.SkippedNotConfigured -> {
+                        if (force) {
+                            val msg = "동기화 서버 URL이 설정되지 않아 내장 데이터를 사용 중입니다."
+                            _syncStatusMessage.value = msg
+                            _syncNoticeMessage.value = msg
+                        }
+                        _isSyncStatusError.value = false
                     }
-                    _isSyncStatusError.value = true
+                    is SyncResult.Failed -> {
+                        _syncStatusMessage.value = res.message
+                        if (force) {
+                            _syncNoticeMessage.value = res.message
+                        }
+                        _isSyncStatusError.value = true
+                    }
+                    is SyncResult.SeedLoaded -> Unit
                 }
-                is SyncResult.SeedLoaded -> Unit
+            } finally {
+                _isSyncing.value = false
+                _isManualSyncing.value = false
             }
-            _isSyncing.value = false
-            _isManualSyncing.value = false
         }
     }
 
@@ -719,21 +756,6 @@ class MainMapViewModel @Inject constructor(
     fun toggleBookmark(storeId: String, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             val nowBookmarked = repository.toggleBookmark(storeId)
-            _detailStore.value?.let { cur ->
-                if (cur.id == storeId) _detailStore.value = cur.copy(isBookmarked = nowBookmarked)
-            }
-            _previewStore.value?.let { cur ->
-                if (cur.id == storeId) _previewStore.value = cur.copy(isBookmarked = nowBookmarked)
-            }
-            _selectedBuildingGroup.value?.let { group ->
-                if (group.stores.any { it.id == storeId }) {
-                    _selectedBuildingGroup.value = group.copy(
-                        stores = group.stores.map { s ->
-                            if (s.id == storeId) s.copy(isBookmarked = nowBookmarked) else s
-                        },
-                    )
-                }
-            }
             onResult?.invoke(nowBookmarked)
         }
     }

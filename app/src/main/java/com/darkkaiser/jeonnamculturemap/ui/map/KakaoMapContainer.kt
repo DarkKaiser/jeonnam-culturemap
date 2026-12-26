@@ -75,6 +75,7 @@ import com.kakao.vectormap.camera.CameraUpdateFactory
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 @Composable
 fun KakaoMapContainer(
@@ -210,7 +211,7 @@ fun KakaoMapContainer(
         map.moveCamera(
             CameraUpdateFactory.newCenterPosition(
                 LatLng.from(cmd.latitude, cmd.longitude),
-                cmd.zoom.toInt().coerceIn(7, 19),
+                cmd.zoom.roundToInt().coerceIn(7, 19),
             ),
             CameraAnimation.from(400),
         )
@@ -268,9 +269,9 @@ fun KakaoMapContainer(
                                 override fun getZoomLevel(): Int {
                                     val saved = currentInitialCamera
                                     return when {
-                                        saved != null -> saved.zoom.toInt().coerceIn(7, 19)
+                                        saved != null -> saved.zoom.roundToInt().coerceIn(7, 19)
                                         currentUserLocation != null -> 15
-                                        else -> JeonnamSigungu.DEFAULT_ZOOM.toInt()
+                                        else -> JeonnamSigungu.DEFAULT_ZOOM.roundToInt()
                                     }
                                 }
 
