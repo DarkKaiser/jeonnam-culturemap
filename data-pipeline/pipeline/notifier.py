@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
@@ -96,6 +97,12 @@ class BaseNotifier:
     def notify_error_async(self, message: str) -> None:
         self._submit_async(self.notify_error, message)
 
+    def close_current_thread_session(self) -> None:
+        """현재 스레드에 바인딩된 HTTP 세션 리소스를 정리한다."""
+
+    def close(self) -> None:
+        """클라이언트가 보유한 모든 HTTP 세션 리소스를 정리한다."""
+
 
 class NoOpNotifier(BaseNotifier):
     def notify(self, message: str) -> bool:
@@ -124,6 +131,16 @@ class NotifyClient(BaseNotifier):
         )
         self._injected_session = session
         self._thread_local = threading.local()
+        self._sessions_lock = threading.Lock()
+        self._tracked_sessions: set[requests.Session] = set()
+
+    def _close_session_obj(self, sess: requests.Session) -> None:
+        with self._sessions_lock:
+            self._tracked_sessions.discard(sess)
+        try:
+            sess.close()
+        except Exception:
+            pass
 
     def _get_session(self) -> requests.Session:
         if self._injected_session is not None:
@@ -132,7 +149,31 @@ class NotifyClient(BaseNotifier):
         if sess is None:
             sess = requests.Session()
             self._thread_local.session = sess
+            with self._sessions_lock:
+                self._tracked_sessions.add(sess)
+            weakref.finalize(threading.current_thread(), self._close_session_obj, sess)
         return sess
+
+    def close_current_thread_session(self) -> None:
+        if self._injected_session is not None:
+            return
+        sess = getattr(self._thread_local, "session", None)
+        if sess is not None:
+            self._thread_local.session = None
+            self._close_session_obj(sess)
+
+    def close(self) -> None:
+        if self._injected_session is not None:
+            return
+        with self._sessions_lock:
+            sessions = list(self._tracked_sessions)
+            self._tracked_sessions.clear()
+        self._thread_local = threading.local()
+        for sess in sessions:
+            try:
+                sess.close()
+            except Exception:
+                pass
 
     def notify(self, message: str) -> bool:
         return self._send(message=message, error_occurred=False)

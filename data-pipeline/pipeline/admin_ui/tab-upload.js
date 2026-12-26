@@ -6,7 +6,7 @@ import {
   hooks,
   state,
 } from "./admin-state.js";
-import { api, isAbortError, nextSignal } from "./admin-api.js";
+import { abortSlot, api, isAbortError, nextSignal } from "./admin-api.js";
 import {
   bindPaginationJump,
   esc,
@@ -98,6 +98,8 @@ async function handleFileUpload(file) {
     return;
   }
   if (!validateUploadOptions()) return;
+  const signal = nextSignal("uploadPreview");
+  const prevToken = state.previewToken;
   const dropzone = $("dropzone");
   state.uploading = true;
   dropzone.classList.add("is-loading");
@@ -109,12 +111,18 @@ async function handleFileUpload(file) {
     fd.append(k, Array.isArray(v) ? v.join(",") : String(v))
   );
   try {
-    const data = await api("/api/uploads/preview", { method: "POST", body: fd });
+    const data = await api("/api/uploads/preview", { method: "POST", body: fd, signal });
+    if (prevToken && prevToken !== data.previewToken) {
+      api(`/api/uploads/preview/${encodeURIComponent(prevToken)}`, { method: "DELETE" }).catch(
+        () => {}
+      );
+    }
     state.previewFilterMode = "all";
     renderPreview(data);
     $("selectedFileLabel").textContent = `선택된 파일: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
     showToast("미리보기 계산이 완료되었습니다.", "success");
   } catch (e) {
+    if (isAbortError(e)) return;
     $("selectedFileLabel").textContent = `오류: ${e.message}`;
     showToast(e.message, "error");
   } finally {
@@ -385,6 +393,10 @@ function renderPreview(data) {
 
 async function recalcPreview({ forceAutoMapping = false, triggerBtn = null } = {}) {
   if (!state.previewToken) return;
+  if (state.uploading) {
+    showToast("새 파일을 분석 중입니다. 잠시 후 다시 시도해 주세요.", "info");
+    return;
+  }
   if (state.recalcInFlight) {
     showToast("미리보기 재계산이 이미 진행 중입니다.", "info");
     return;
@@ -394,6 +406,8 @@ async function recalcPreview({ forceAutoMapping = false, triggerBtn = null } = {
     return;
   }
   const targetBtn = triggerBtn || $("recalcPreviewBtn");
+  const reqToken = state.previewToken;
+  const signal = nextSignal("uploadPreview");
   state.recalcInFlight = true;
   try {
     await withBusy(targetBtn, "재계산 중...", async () => {
@@ -420,7 +434,7 @@ async function recalcPreview({ forceAutoMapping = false, triggerBtn = null } = {
       }
 
       const payload = Object.assign(gatherUploadOptions(), {
-        previewToken: state.previewToken,
+        previewToken: reqToken,
         sheetName: selectedSheet,
         headerRowIndex,
         columnMapping,
@@ -430,7 +444,9 @@ async function recalcPreview({ forceAutoMapping = false, triggerBtn = null } = {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
+          signal,
         });
+        if (state.previewToken !== reqToken) return;
         state.previewFilterMode = "all";
         renderPreview(data);
         if (forceAutoMapping || sheetChanged) {
@@ -441,6 +457,7 @@ async function recalcPreview({ forceAutoMapping = false, triggerBtn = null } = {
           showToast("미리보기가 재계산되었습니다.", "success");
         }
       } catch (e) {
+        if (isAbortError(e)) return;
         markPreviewStaleIfOpen();
         showToast(e.message, "error");
       }
@@ -450,9 +467,16 @@ async function recalcPreview({ forceAutoMapping = false, triggerBtn = null } = {
   }
 }
 
-function clearPreviewPanel() {
+function clearPreviewPanel({ deleteServer = false } = {}) {
+  const prevToken = state.previewToken;
+  abortSlot("uploadPreview");
   state.previewToken = "";
   state.previewData = null;
+  if (deleteServer && prevToken) {
+    api(`/api/uploads/preview/${encodeURIComponent(prevToken)}`, { method: "DELETE" }).catch(
+      () => {}
+    );
+  }
   $("commitPublishAfter").checked = false;
   $("prevRawSampleWrap").classList.add("hidden");
   $("prevDistBox").classList.add("hidden");
@@ -741,7 +765,7 @@ export function initUploadTab() {
   $("resetMappingBtn").addEventListener("click", () => {
     recalcPreview({ forceAutoMapping: true, triggerBtn: $("resetMappingBtn") });
   });
-  $("cancelPreviewBtn").addEventListener("click", clearPreviewPanel);
+  $("cancelPreviewBtn").addEventListener("click", () => clearPreviewPanel({ deleteServer: true }));
 
   $("commitUploadBtn").addEventListener("click", async () => {
     if (!state.previewToken) return;

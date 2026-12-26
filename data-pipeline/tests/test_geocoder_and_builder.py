@@ -271,3 +271,48 @@ def test_kakao_client_thread_local_sessions_and_cache_batch(tmp_path: Path):
     hits = cache.get_many(["k1", "k2", "missing"])
     assert set(hits.keys()) == {"k1", "k2"}
     assert hits["k1"].from_cache is True
+
+    # close_current_thread_session / close 호출 시 추적 세션 정리 확인
+    client._get_session()
+    assert len(client._tracked_sessions) >= 1
+    client.close_current_thread_session()
+    assert getattr(client._thread_local, "session", None) is None
+    client.close()
+    assert len(client._tracked_sessions) == 0
+
+
+def test_geocoder_checkpoint_batch_flush(tmp_path: Path):
+    cache = GeocodeCache(tmp_path / "cp_cache.db")
+    batch_sizes: list[int] = []
+    orig_put_batch = cache.put_batch
+
+    def _spy_put_batch(items):
+        batch_sizes.append(len(items))
+        return orig_put_batch(items)
+
+    cache.put_batch = _spy_put_batch  # type: ignore[method-assign]
+
+    class _OkClient(BaseGeocoderClient):
+        def search_address(self, query: str):
+            return (34.9506, 127.4872), False
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            return None, False
+
+    geocoder = StoreGeocoder(client=_OkClient(), cache=cache, checkpoint_every=2)
+    stores = [
+        NormalizedStore(
+            id=f"s{i}",
+            name=f"매장{i}",
+            category="BOOK_STATIONERY",
+            raw_category="서점",
+            sigungu="순천시",
+            address=f"전라남도 순천시 중앙로 {i}",
+            support_gwangju=True,
+        )
+        for i in range(1, 6)
+    ]
+    _, stats = geocoder.geocode_stores(stores)
+    assert stats.geocoded == 5
+    # checkpoint_every=2 이므로 2, 2, 1 단위로 총 3회만 배치 저장되어야 함 (매 건 5회 아님)
+    assert batch_sizes == [2, 2, 1]

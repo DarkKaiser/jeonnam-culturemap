@@ -51,6 +51,14 @@ export function isDrawerDirty() {
   return isDrawerBasicDirty() || isDrawerCoordDirty();
 }
 
+function isSameOpenDrawer(targetStoreId) {
+  return (
+    Boolean(targetStoreId) &&
+    state.currentStore?.id === targetStoreId &&
+    !$("drawerOverlay").classList.contains("hidden")
+  );
+}
+
 function updateDrawerDirtyUI() {
   const basicDirty = isDrawerBasicDirty();
   const coordDirty = isDrawerCoordDirty();
@@ -459,6 +467,7 @@ async function saveDrawerBasicInfo({ silentSuccess = false, skipReload = false }
   if (!validateCardSelection($("drGj").checked, $("drNh").checked)) {
     return { ok: false };
   }
+  const targetStoreId = state.currentStore.id;
   const prevAddress = state.currentStore.address || "";
   const hadCoord = state.currentStore.latitude != null;
   const coordDirty = isDrawerCoordDirty();
@@ -466,7 +475,7 @@ async function saveDrawerBasicInfo({ silentSuccess = false, skipReload = false }
 
   await withBusy($("drSaveBasicBtn"), "저장 중...", async () => {
     try {
-      const res = await api(`/api/stores/${encodeURIComponent(state.currentStore.id)}`, {
+      const res = await api(`/api/stores/${encodeURIComponent(targetStoreId)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -482,7 +491,10 @@ async function saveDrawerBasicInfo({ silentSuccess = false, skipReload = false }
           isManualLocked: $("drLocked").checked,
         }),
       });
-      fillDrawer(res.store, { preserveCoord: coordDirty });
+      const stillOpen = isSameOpenDrawer(targetStoreId);
+      if (stillOpen) {
+        fillDrawer(res.store, { preserveCoord: coordDirty });
+      }
 
       const addressChanged = res.store.address !== prevAddress;
       const addressChangedAndCleared =
@@ -490,9 +502,13 @@ async function saveDrawerBasicInfo({ silentSuccess = false, skipReload = false }
       const addressChangedWithManualCoord = addressChanged && Boolean(res.store.isManualCoord);
 
       if (!silentSuccess) {
-        $("drManualCoordKeepAlert").classList.toggle("hidden", !addressChangedWithManualCoord);
+        if (stillOpen) {
+          $("drManualCoordKeepAlert").classList.toggle("hidden", !addressChangedWithManualCoord);
+          if (addressChangedAndCleared) {
+            $("drAddressChangedAlert").classList.remove("hidden");
+          }
+        }
         if (addressChangedAndCleared) {
-          $("drAddressChangedAlert").classList.remove("hidden");
           showToast(
             hadCoord
               ? "기본 정보가 저장되었으며 주소 변경으로 좌표가 초기화되었습니다. 재지오코딩을 실행해 주세요."
@@ -506,7 +522,7 @@ async function saveDrawerBasicInfo({ silentSuccess = false, skipReload = false }
           );
         } else {
           showToast(
-            coordDirty
+            coordDirty && stillOpen
               ? "기본 정보가 저장되었습니다. 입력 중인 수동 좌표는 유지되었습니다."
               : "기본 정보가 저장되었습니다.",
             "success"
@@ -546,7 +562,7 @@ async function saveDrawerCoord({
   await withBusy($("drSaveCoordBtn"), "저장 중...", async () => {
     try {
       const res = await api(
-        `/api/stores/${encodeURIComponent(state.currentStore.id)}/coordinates`,
+        `/api/stores/${encodeURIComponent(prevId)}/coordinates`,
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -557,12 +573,15 @@ async function saveDrawerCoord({
           }),
         }
       );
-      $("drAddressChangedAlert").classList.add("hidden");
-      $("drManualCoordKeepAlert").classList.add("hidden");
-      fillDrawer(res.store, { preserveBasic: basicDirty });
+      const stillOpen = isSameOpenDrawer(prevId);
+      if (stillOpen) {
+        $("drAddressChangedAlert").classList.add("hidden");
+        $("drManualCoordKeepAlert").classList.add("hidden");
+        fillDrawer(res.store, { preserveBasic: basicDirty });
+      }
       if (!silentSuccess) {
         showToast(
-          basicDirty
+          basicDirty && stillOpen
             ? "수동 좌표가 저장되었습니다. 수정 중인 기본 정보는 유지되었습니다."
             : "수동 좌표가 저장되었습니다.",
           "success"
@@ -573,7 +592,7 @@ async function saveDrawerCoord({
         hooks.refreshStatus();
         reloadedIds = await reloadActiveStoreList();
       }
-      if (!skipAutoNext) {
+      if (!skipAutoNext && isSameOpenDrawer(prevId)) {
         maybeAutoAdvanceDrawer({ prevId, prevIdx, reloadedIds });
       }
       result = { ok: true, store: res.store };
@@ -617,7 +636,9 @@ async function saveDrawerAll() {
       return;
     }
     showToast("기본 정보와 수동 좌표가 모두 저장되었습니다.", "success");
-    maybeAutoAdvanceDrawer({ prevId, prevIdx, reloadedIds });
+    if (isSameOpenDrawer(prevId)) {
+      maybeAutoAdvanceDrawer({ prevId, prevIdx, reloadedIds });
+    }
   });
 }
 
@@ -653,17 +674,25 @@ async function executeSingleRegeocode(triggerBtn) {
   await withBusy(triggerBtn, "지오코딩 중...", async () => {
     try {
       const res = await api(
-        `/api/stores/${encodeURIComponent(state.currentStore.id)}/regeocode`,
+        `/api/stores/${encodeURIComponent(prevId)}/regeocode`,
         { method: "POST" }
       );
-      fillDrawer(res.store, { preserveBasic: basicDirty });
-      showToast(
-        res.geocoded ? `지오코딩 성공 (${res.stage})` : `지오코딩 실패: ${res.detail}`,
-        res.geocoded ? "success" : "warn"
-      );
+      if (isSameOpenDrawer(prevId)) {
+        fillDrawer(res.store, { preserveBasic: basicDirty });
+      }
+      if (res.geocoded) {
+        showToast(`지오코딩 성공 (${res.stage})`, "success");
+      } else if (res.preservedExisting) {
+        showToast(
+          `지오코딩 일시 실패(${res.detail || "API 오류"})로 기존 좌표를 유지했습니다.`,
+          "warn"
+        );
+      } else {
+        showToast(`지오코딩 실패: ${res.detail}`, "warn");
+      }
       hooks.refreshStatus();
       const reloadedIds = await reloadActiveStoreList();
-      if (res.geocoded) {
+      if (res.geocoded && isSameOpenDrawer(prevId)) {
         maybeAutoAdvanceDrawer({ prevId, prevIdx, reloadedIds });
       }
     } catch (err) {
@@ -847,7 +876,9 @@ export function initDrawer() {
         const res = isDelete
           ? await api(`/api/stores/${encodeURIComponent(sid)}`, { method: "DELETE" })
           : await api(`/api/stores/${encodeURIComponent(sid)}/restore`, { method: "POST" });
-        fillDrawer(res.store, { preserveBasic: basicDirty, preserveCoord: coordDirty });
+        if (isSameOpenDrawer(sid)) {
+          fillDrawer(res.store, { preserveBasic: basicDirty, preserveCoord: coordDirty });
+        }
         showToast(
           res.store.status === "active"
             ? "사용처가 복구되었습니다."
@@ -856,7 +887,13 @@ export function initDrawer() {
         );
         hooks.refreshStatus();
         const reloadedIds = await reloadActiveStoreList();
-        if (isDelete && state.activeTab === "failures" && !basicDirty && !coordDirty) {
+        if (
+          isDelete &&
+          state.activeTab === "failures" &&
+          !basicDirty &&
+          !coordDirty &&
+          isSameOpenDrawer(sid)
+        ) {
           maybeAutoAdvanceDrawer({ prevId: sid, prevIdx, reloadedIds });
         }
       } catch (err) {
@@ -884,6 +921,7 @@ export function initDrawer() {
       okVariant: "btn-danger",
     });
     if (!ok) return;
+    const targetStoreId = state.currentStore.id;
     const basicDirty = isDrawerBasicDirty();
     await withBusy(
       $("drClearCoordBtn"),
@@ -891,11 +929,13 @@ export function initDrawer() {
       async () => {
         try {
           const res = await api(
-            `/api/stores/${encodeURIComponent(state.currentStore.id)}/coordinates`,
+            `/api/stores/${encodeURIComponent(targetStoreId)}/coordinates`,
             { method: "DELETE" }
           );
-          $("drManualCoordKeepAlert").classList.add("hidden");
-          fillDrawer(res.store, { preserveBasic: basicDirty });
+          if (isSameOpenDrawer(targetStoreId)) {
+            $("drManualCoordKeepAlert").classList.add("hidden");
+            fillDrawer(res.store, { preserveBasic: basicDirty });
+          }
           showToast("수동 좌표가 해제되었습니다.", "info");
           hooks.refreshStatus();
           if (state.activeTab === "stores") hooks.loadStores();

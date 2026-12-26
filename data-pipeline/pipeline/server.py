@@ -127,6 +127,16 @@ class CultureMapPublicServer(ThreadingHTTPServer):
             last = self._error_notify_last.get(key)
             if last is not None and (now - last) < cooldown_seconds:
                 return False
+            if len(self._error_notify_last) >= 256:
+                expired = [
+                    k
+                    for k, ts in self._error_notify_last.items()
+                    if (now - ts) >= cooldown_seconds
+                ]
+                for k in expired:
+                    del self._error_notify_last[k]
+                while len(self._error_notify_last) >= 256:
+                    del self._error_notify_last[next(iter(self._error_notify_last))]
             self._error_notify_last[key] = now
         self.notifier.notify_error_async(message)
         return True
@@ -193,7 +203,14 @@ class CultureMapPublicHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         self._method_not_allowed()
 
+    def do_PATCH(self) -> None:
+        self._method_not_allowed()
+
+    def do_OPTIONS(self) -> None:
+        self._method_not_allowed()
+
     def _handle(self, *, head_only: bool) -> None:
+        self.close_connection = True
         try:
             path = urlsplit(self.path).path
             if path == "/health":
@@ -212,11 +229,14 @@ class CultureMapPublicHandler(BaseHTTPRequestHandler):
                 )
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"}, head_only=head_only)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            logger.debug("공개 서버 클라이언트 연결 종료: %s", urlsplit(self.path).path)
         except Exception as exc:
-            logger.exception("공개 서버 요청 처리 중 오류: %s", exc)
+            clean_path = urlsplit(self.path).path or "/"
+            logger.exception("공개 서버 요청 처리 중 오류 (%s): %s", clean_path, exc)
             self.server.notify_error_with_cooldown(
-                (self.path, type(exc).__name__),
-                f"전남청년 문화복지맵 공개 서버 5xx 오류 ({self.path}): {type(exc).__name__}",
+                (clean_path, type(exc).__name__),
+                f"전남청년 문화복지맵 공개 서버 5xx 오류 ({clean_path}): {type(exc).__name__}",
             )
             try:
                 self._send_json(
@@ -254,11 +274,15 @@ class CultureMapPublicHandler(BaseHTTPRequestHandler):
                 file_path, fp, st.st_mtime_ns, st.st_size, st_ino=st.st_ino
             )
             inm = (self.headers.get("If-None-Match") or "").strip()
-            if inm and (inm == "*" or etag in [t.strip().lstrip("W/") for t in inm.split(",")]):
+            if inm and (
+                inm == "*"
+                or etag in [t.strip().removeprefix("W/").removeprefix("w/") for t in inm.split(",")]
+            ):
                 self.send_response(HTTPStatus.NOT_MODIFIED)
                 self.send_header("ETag", etag)
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Connection", "close")
                 self.end_headers()
                 return
 
@@ -268,6 +292,7 @@ class CultureMapPublicHandler(BaseHTTPRequestHandler):
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
             self.end_headers()
             if not head_only:
                 for chunk in iter(lambda: fp.read(65536), b""):
@@ -345,6 +370,12 @@ def main() -> int:
         "yes",
         "on",
     )
+    try:
+        notify_geocode_fail_rate_threshold = max(
+            0.0, min(1.0, float(os.getenv("NOTIFY_GEOCODE_FAIL_RATE_THRESHOLD") or "0.10"))
+        )
+    except ValueError:
+        notify_geocode_fail_rate_threshold = 0.10
     max_upload_mb = int(os.getenv("ADMIN_MAX_UPLOAD_MB") or str(DEFAULT_MAX_UPLOAD_MB))
 
     build_meta = {
@@ -385,6 +416,7 @@ def main() -> int:
             build_meta=build_meta,
             notifier=notifier,
             notify_on_publish=notify_on_publish,
+            notify_geocode_fail_rate_threshold=notify_geocode_fail_rate_threshold,
             max_upload_bytes=max_upload_mb * 1024 * 1024,
         )
         admin_thread = threading.Thread(
@@ -422,6 +454,8 @@ def main() -> int:
         if admin_server is not None:
             admin_server.server_close()
         BaseNotifier.shutdown_executor(wait=True)
+        geocoder.close()
+        notifier.close()
         logger.info("서버가 정상 종료되었습니다.")
     return 0
 

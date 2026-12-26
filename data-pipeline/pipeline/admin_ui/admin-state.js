@@ -59,6 +59,7 @@ export const state = {
   logLoadedOnce: false,
   lastLogLines: [],
   lastLogFilesSignature: "",
+  lastDistSignature: "",
   statusTimer: null,
   statusInFlight: false,
   jobRunning: false,

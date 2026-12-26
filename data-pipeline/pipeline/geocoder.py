@@ -9,6 +9,7 @@ import re
 import sqlite3
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -306,6 +307,12 @@ class BaseGeocoderClient:
         """관리자 UI 좌표 보정용 후보 목록((후보 리스트, transient_error 여부)) 반환."""
         return [], False
 
+    def close_current_thread_session(self) -> None:
+        """현재 스레드에 바인딩된 HTTP 세션 리소스를 정리한다."""
+
+    def close(self) -> None:
+        """클라이언트가 보유한 모든 HTTP 세션 리소스를 정리한다."""
+
 
 class NoOpGeocoderClient(BaseGeocoderClient):
     def search_address(self, query: str) -> tuple[Optional[tuple[float, float]], bool]:
@@ -336,7 +343,17 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         self.delay_seconds = max(0.0, float(delay_seconds))
         self._injected_session = session
         self._thread_local = threading.local()
+        self._sessions_lock = threading.Lock()
+        self._tracked_sessions: set[requests.Session] = set()
         self._headers = {"Authorization": f"KakaoAK {self.rest_api_key}"}
+
+    def _close_session_obj(self, sess: requests.Session) -> None:
+        with self._sessions_lock:
+            self._tracked_sessions.discard(sess)
+        try:
+            sess.close()
+        except Exception:
+            pass
 
     def _get_session(self) -> requests.Session:
         if self._injected_session is not None:
@@ -345,7 +362,31 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         if sess is None:
             sess = requests.Session()
             self._thread_local.session = sess
+            with self._sessions_lock:
+                self._tracked_sessions.add(sess)
+            weakref.finalize(threading.current_thread(), self._close_session_obj, sess)
         return sess
+
+    def close_current_thread_session(self) -> None:
+        if self._injected_session is not None:
+            return
+        sess = getattr(self._thread_local, "session", None)
+        if sess is not None:
+            self._thread_local.session = None
+            self._close_session_obj(sess)
+
+    def close(self) -> None:
+        if self._injected_session is not None:
+            return
+        with self._sessions_lock:
+            sessions = list(self._tracked_sessions)
+            self._tracked_sessions.clear()
+        self._thread_local = threading.local()
+        for sess in sessions:
+            try:
+                sess.close()
+            except Exception:
+                pass
 
     def _get_json(self, url: str, params: dict) -> tuple[Optional[dict], bool]:
         for attempt in range(2):
@@ -584,12 +625,19 @@ class StoreGeocoder:
     def build_cache_key(sigungu: str, address: str, name: str) -> str:
         return f"{clean_text(sigungu)}|{clean_text(address)}|{clean_text(name)}"
 
+    def close_current_thread_session(self) -> None:
+        self.client.close_current_thread_session()
+
+    def close(self) -> None:
+        self.client.close()
+
     def geocode_one(
         self,
         store: NormalizedStore,
         *,
         bypass_cache: bool = False,
         retry_failed_days: Optional[int] = None,
+        write_cache: bool = True,
     ) -> tuple[GeocodeResult, int]:
         """단건 지오코딩 수행 후 (GeocodeResult, API 호출 횟수) 반환."""
         if not store.address.strip():
@@ -672,7 +720,7 @@ class StoreGeocoder:
                         matched_query=q,
                         attempted_queries=tuple(attempted),
                     )
-                    if self.cache is not None:
+                    if write_cache and self.cache is not None:
                         self.cache.put_batch([(cache_key, res)])
                     return res, api_calls
 
@@ -709,7 +757,7 @@ class StoreGeocoder:
                         matched_query=q,
                         attempted_queries=tuple(attempted),
                     )
-                    if self.cache is not None:
+                    if write_cache and self.cache is not None:
                         self.cache.put_batch([(cache_key, res)])
                     return res, api_calls
 
@@ -734,7 +782,7 @@ class StoreGeocoder:
             fail_reason_detail="주소 및 키워드 검색에서 일치하는 좌표를 찾지 못했습니다.",
             attempted_queries=tuple(attempted),
         )
-        if self.cache is not None:
+        if write_cache and self.cache is not None:
             self.cache.put_batch([(cache_key, fail_res)])
         return fail_res, api_calls
 
@@ -798,54 +846,76 @@ class StoreGeocoder:
                 keys_to_lookup, retry_failed_days=self.retry_failed_days
             )
 
-        for idx, store in enumerate(store_list, start=1):
-            if store.id in manual_map:
-                lat, lng = manual_map[store.id]
-                store.latitude = lat
-                store.longitude = lng
-                results[store.id] = GeocodeResult(
-                    latitude=lat,
-                    longitude=lng,
-                    stage="manual",
-                    matched_query="수동 지정 좌표",
-                )
-                stats.geocoded += 1
-                stats.manual_used += 1
-            else:
-                cache_key = self.build_cache_key(store.sigungu, store.address, store.name)
-                cached_hit = prefetched_cache.get(cache_key)
-                if cached_hit is not None:
-                    res, calls = cached_hit, 0
-                else:
-                    res, calls = self.geocode_one(store, bypass_cache=bypass_cache)
-                results[store.id] = res
-                stats.api_calls += calls
-                if res.from_cache:
-                    stats.cache_hits += 1
-                if res.ok:
-                    store.latitude = res.latitude
-                    store.longitude = res.longitude
-                    stats.geocoded += 1
-                else:
-                    store.latitude = None
-                    store.longitude = None
-                    stats.failed += 1
-                    if res.fail_reason_code == FAIL_REASON_TRANSIENT_ERROR:
-                        stats.transient_errors += 1
-                    stats.failures.append(
-                        {
-                            "store_id": store.id,
-                            "sigungu": store.sigungu,
-                            "name": store.name,
-                            "category": store.category,
-                            "address": store.address,
-                            "reason_code": res.fail_reason_code,
-                            "reason_detail": res.fail_reason_detail,
-                            "attempted_queries": list(res.attempted_queries),
-                        }
-                    )
+        pending_cache: list[tuple[str, GeocodeResult]] = []
 
-            if progress_callback is not None:
-                progress_callback(idx, stats.total)
+        def _flush_cache() -> None:
+            if pending_cache and self.cache is not None:
+                self.cache.put_batch(pending_cache)
+                pending_cache.clear()
+
+        try:
+            for idx, store in enumerate(store_list, start=1):
+                if store.id in manual_map:
+                    lat, lng = manual_map[store.id]
+                    store.latitude = lat
+                    store.longitude = lng
+                    results[store.id] = GeocodeResult(
+                        latitude=lat,
+                        longitude=lng,
+                        stage="manual",
+                        matched_query="수동 지정 좌표",
+                    )
+                    stats.geocoded += 1
+                    stats.manual_used += 1
+                else:
+                    cache_key = self.build_cache_key(store.sigungu, store.address, store.name)
+                    cached_hit = prefetched_cache.get(cache_key)
+                    if cached_hit is not None:
+                        res, calls = cached_hit, 0
+                    else:
+                        res, calls = self.geocode_one(
+                            store,
+                            bypass_cache=bypass_cache,
+                            write_cache=False,
+                        )
+                        if (
+                            self.cache is not None
+                            and not res.from_cache
+                            and res.stage not in ("empty", "noop", "transient_error")
+                        ):
+                            pending_cache.append((cache_key, res))
+                            if len(pending_cache) >= self.checkpoint_every:
+                                _flush_cache()
+                    results[store.id] = res
+                    stats.api_calls += calls
+                    if res.from_cache:
+                        stats.cache_hits += 1
+                    if res.ok:
+                        store.latitude = res.latitude
+                        store.longitude = res.longitude
+                        stats.geocoded += 1
+                    else:
+                        store.latitude = None
+                        store.longitude = None
+                        stats.failed += 1
+                        if res.fail_reason_code == FAIL_REASON_TRANSIENT_ERROR:
+                            stats.transient_errors += 1
+                        stats.failures.append(
+                            {
+                                "store_id": store.id,
+                                "sigungu": store.sigungu,
+                                "name": store.name,
+                                "category": store.category,
+                                "address": store.address,
+                                "reason_code": res.fail_reason_code,
+                                "reason_detail": res.fail_reason_detail,
+                                "attempted_queries": list(res.attempted_queries),
+                            }
+                        )
+
+                if progress_callback is not None:
+                    progress_callback(idx, stats.total)
+        finally:
+            _flush_cache()
 
         return results, stats

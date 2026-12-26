@@ -56,6 +56,12 @@ class ImportOptions:
             SIGUNGU_SCOPE_SELECTED,
         ):
             raise ValueError(f"유효하지 않은 시·군 범위입니다: {self.sigungu_scope}")
+        if self.merge_mode == MERGE_MODE_SCOPED_SYNC and self.sigungu_scope == SIGUNGU_SCOPE_SELECTED:
+            if not self.selected_sigungu:
+                raise ValueError("특정 시·군 선택 동기화에서는 시·군을 1개 이상 선택해야 합니다.")
+            invalid = [s for s in self.selected_sigungu if s not in JEONNAM_22_SIGUNGU]
+            if invalid:
+                raise ValueError(f"유효하지 않은 시·군명입니다: {', '.join(invalid)}")
 
     @property
     def incoming_gwangju(self) -> bool:
@@ -563,7 +569,7 @@ def commit_import_plan(
                 for r in conn.execute(
                     """
                     SELECT id, status, is_manual_locked, support_gwangju, support_nh,
-                           latitude, longitude
+                           latitude, longitude, last_updated_at
                     FROM stores_master
                     """
                 ).fetchall()
@@ -716,8 +722,11 @@ def commit_import_plan(
                         _insert_geo_failure_in_tx(conn, run_id, s, geo_res, now)
 
                 elif act.action in ("update", "merge_card", "restore", "card_strip"):
-                    # 지오코딩 도중 수동편집 보호가 새로 켜진 매장은 덮어쓰기 차단
-                    if live is not None and live["is_manual_locked"]:
+                    # 지오코딩 도중 수동편집 보호가 새로 켜졌거나 수동 수정·삭제된 매장은 Lost Update 차단
+                    modified_during_job = bool(
+                        live is not None and (live["last_updated_at"] or "") > started_at
+                    )
+                    if live is not None and (live["is_manual_locked"] or modified_during_job):
                         if act.action in ("update", "restore", "card_strip") or live["status"] == "deleted":
                             skipped_cnt += 1
                             continue
@@ -785,7 +794,12 @@ def commit_import_plan(
                         _apply_geo_in_tx(conn, run_id, s, geo_res, now)
 
                 elif act.action == "remove":
-                    if live is None or live["status"] != "active" or live["is_manual_locked"]:
+                    if (
+                        live is None
+                        or live["status"] != "active"
+                        or live["is_manual_locked"]
+                        or (live["last_updated_at"] or "") > started_at
+                    ):
                         skipped_cnt += 1
                         continue
                     removed_cnt += 1
@@ -869,6 +883,7 @@ def commit_import_plan(
                     run_id,
                 ),
             )
+            db.invalidate_stats_cache()
     except Exception as exc:
         err_ts = _now_kst_iso()
         err_msg = str(exc)[:500]

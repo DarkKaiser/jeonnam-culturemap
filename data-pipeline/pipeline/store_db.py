@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
 import csv
 import io
 import json
@@ -16,7 +17,12 @@ from urllib.parse import urlparse
 
 from pipeline.builder import DEFAULT_POLICY_INFO, KST, merge_policy_info
 from pipeline.categories import CATEGORY_BY_CODE
-from pipeline.geocoder import FAIL_REASON_LABELS, GeocodeResult
+from pipeline.geocoder import (
+    FAIL_REASON_LABELS,
+    FAIL_REASON_NOOP_GEOCODER,
+    FAIL_REASON_TRANSIENT_ERROR,
+    GeocodeResult,
+)
 from pipeline.normalizer import (
     NormalizedStore,
     clean_text,
@@ -277,7 +283,12 @@ class CultureStoreDB:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._stats_cache: Optional[dict[str, Any]] = None
         self._init_schema()
+
+    def invalidate_stats_cache(self) -> None:
+        with self._lock:
+            self._stats_cache = None
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -307,6 +318,17 @@ class CultureStoreDB:
                     "INSERT OR IGNORE INTO app_settings(key, value, updated_at) VALUES (?, ?, ?)",
                     (k, v, now),
                 )
+            # 이전 프로세스의 비정상 종료로 고착된 running 이력을 failed로 안전 복구
+            conn.execute(
+                """
+                UPDATE import_runs
+                SET status = 'failed',
+                    finished_at = COALESCE(finished_at, ?),
+                    error_message = COALESCE(NULLIF(error_message, ''), '서버 재시작으로 작업이 중단되었습니다.')
+                WHERE status = 'running'
+                """,
+                (now,),
+            )
 
     # ------------------------------------------------------------------
     # 설정 / 정책·공지 / 배포 상태
@@ -351,6 +373,7 @@ class CultureStoreDB:
             )
             pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
             self._set_setting(conn, "pending_changes_count", str(pending), now)
+            self._stats_cache = None
         return merged
 
     def get_publish_state(self) -> dict[str, Any]:
@@ -372,6 +395,7 @@ class CultureStoreDB:
             current = int(self._get_setting(conn, "pending_changes_count", "0") or 0)
             new_val = current + delta
             self._set_setting(conn, "pending_changes_count", str(new_val), now)
+            self._stats_cache = None
             return new_val
 
     def mark_published(
@@ -403,7 +427,45 @@ class CultureStoreDB:
                 """,
                 (ts, ts, total_active, geocoded_count, geocode_failed_count, version),
             )
+            self._stats_cache = None
             return int(cur.lastrowid)
+
+    def get_publish_snapshot(self) -> tuple[int, list[NormalizedStore], dict]:
+        """단일 읽기 트랜잭션으로 pending 건수, 활성 매장 목록, 정책 설정을 원자적으로 조회한다."""
+        with self._lock, self._connect() as conn:
+            pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0)
+            raw_policy = self._get_setting(conn, "policy_info", "{}")
+            rows = conn.execute(
+                """
+                SELECT id, name, category, raw_category, sigungu, address, phone,
+                       business_no, support_gwangju, support_nh, latitude, longitude
+                FROM stores_master
+                WHERE status = 'active'
+                ORDER BY sigungu ASC, name ASC, id ASC
+                """
+            ).fetchall()
+        try:
+            parsed_policy = json.loads(raw_policy)
+        except json.JSONDecodeError:
+            parsed_policy = {}
+        stores = [
+            NormalizedStore(
+                id=r["id"],
+                name=r["name"],
+                category=r["category"],
+                raw_category=r["raw_category"],
+                sigungu=r["sigungu"],
+                address=r["address"],
+                phone=r["phone"],
+                business_no=r["business_no"],
+                support_gwangju=bool(r["support_gwangju"]),
+                support_nh=bool(r["support_nh"]),
+                latitude=r["latitude"],
+                longitude=r["longitude"],
+            )
+            for r in rows
+        ]
+        return pending, stores, merge_policy_info(parsed_policy)
 
     # ------------------------------------------------------------------
     # 수동 좌표 관리
@@ -463,6 +525,7 @@ class CultureStoreDB:
             conn.execute("DELETE FROM geocode_failures WHERE store_id = ?", (store_id,))
             pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
             self._set_setting(conn, "pending_changes_count", str(pending), now)
+            self._stats_cache = None
         return self.get_store(store_id)
 
     def clear_manual_coordinate(self, store_id: str) -> Optional[dict[str, Any]]:
@@ -493,6 +556,7 @@ class CultureStoreDB:
             )
             pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
             self._set_setting(conn, "pending_changes_count", str(pending), now)
+            self._stats_cache = None
         return self.get_store(store_id)
 
     # ------------------------------------------------------------------
@@ -675,6 +739,7 @@ class CultureStoreDB:
                 )
             pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
             self._set_setting(conn, "pending_changes_count", str(pending), now)
+            self._stats_cache = None
 
         created = self.get_store(store_id)
         assert created is not None
@@ -742,10 +807,19 @@ class CultureStoreDB:
             new_lat = row["latitude"]
             new_lng = row["longitude"]
             new_geo_status = row["geocode_status"]
-            if address_changed and not mc_exists:
+            new_geo_stage = row["geocode_stage"]
+            new_geo_matched = row["geocode_matched_query"]
+            new_fail_code = row["geocode_fail_reason_code"]
+            new_fail_detail = row["geocode_fail_reason_detail"]
+            reset_geo_meta = address_changed and not mc_exists
+            if reset_geo_meta:
                 new_lat = None
                 new_lng = None
                 new_geo_status = "pending"
+                new_geo_stage = None
+                new_geo_matched = ""
+                new_fail_code = ""
+                new_fail_detail = ""
 
             conn.execute(
                 """
@@ -754,6 +828,8 @@ class CultureStoreDB:
                     phone = ?, business_no = ?, support_gwangju = ?, support_nh = ?,
                     is_manual_locked = ?, source_note = ?,
                     latitude = ?, longitude = ?, geocode_status = ?,
+                    geocode_stage = ?, geocode_matched_query = ?,
+                    geocode_fail_reason_code = ?, geocode_fail_reason_detail = ?,
                     last_updated_at = ?
                 WHERE id = ?
                 """,
@@ -772,12 +848,19 @@ class CultureStoreDB:
                     new_lat,
                     new_lng,
                     new_geo_status,
+                    new_geo_stage,
+                    new_geo_matched,
+                    new_fail_code,
+                    new_fail_detail,
                     now,
                     store_id,
                 ),
             )
+            if reset_geo_meta:
+                conn.execute("DELETE FROM geocode_failures WHERE store_id = ?", (store_id,))
             pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
             self._set_setting(conn, "pending_changes_count", str(pending), now)
+            self._stats_cache = None
         return self.get_store(store_id)
 
     def delete_store(self, store_id: str) -> Optional[dict[str, Any]]:
@@ -798,6 +881,7 @@ class CultureStoreDB:
             )
             pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
             self._set_setting(conn, "pending_changes_count", str(pending), now)
+            self._stats_cache = None
         return self.get_store(store_id)
 
     def restore_store(self, store_id: str) -> Optional[dict[str, Any]]:
@@ -825,6 +909,7 @@ class CultureStoreDB:
             )
             pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
             self._set_setting(conn, "pending_changes_count", str(pending), now)
+            self._stats_cache = None
         return self.get_store(store_id)
 
     def apply_geocode_result(
@@ -854,6 +939,15 @@ class CultureStoreDB:
                 ).fetchone()
                 is not None
             )
+            has_existing_coord = row["latitude"] is not None and row["longitude"] is not None
+            # 일시 API 오류나 지오코더 비활성 상태에서는 기존 정상·수동 좌표를 삭제하지 않고 보존한다.
+            if (
+                not result.ok
+                and result.fail_reason_code in (FAIL_REASON_TRANSIENT_ERROR, FAIL_REASON_NOOP_GEOCODER)
+                and (had_manual or has_existing_coord)
+            ):
+                return self.get_store(store_id)
+
             cleared_manual = False
             if result.stage != "manual" and had_manual:
                 conn.execute("DELETE FROM manual_coordinates WHERE store_id = ?", (store_id,))
@@ -937,6 +1031,7 @@ class CultureStoreDB:
             if changed:
                 pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + 1
                 self._set_setting(conn, "pending_changes_count", str(pending), now)
+            self._stats_cache = None
         return self.get_store(store_id)
 
     # ------------------------------------------------------------------
@@ -1084,6 +1179,7 @@ class CultureStoreDB:
             if succeeded > 0:
                 pending = int(self._get_setting(conn, "pending_changes_count", "0") or 0) + succeeded
                 self._set_setting(conn, "pending_changes_count", str(pending), now)
+                self._stats_cache = None
 
         return {
             "action": act,
@@ -1179,68 +1275,79 @@ class CultureStoreDB:
         }
 
     def get_summary_stats(self) -> dict[str, Any]:
-        with self._lock, self._connect() as conn:
-            agg = conn.execute(
-                """
-                SELECT
-                    COUNT(*) AS all_count,
-                    SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count,
-                    SUM(CASE WHEN status = 'deleted' THEN 1 ELSE 0 END) AS deleted_count,
-                    SUM(CASE WHEN status = 'active' AND latitude IS NOT NULL AND longitude IS NOT NULL THEN 1 ELSE 0 END) AS geocoded_count,
-                    SUM(CASE WHEN status = 'active' AND (latitude IS NULL OR longitude IS NULL) THEN 1 ELSE 0 END) AS failed_count,
-                    SUM(CASE WHEN status = 'active' AND support_gwangju = 1 THEN 1 ELSE 0 END) AS gwangju_count,
-                    SUM(CASE WHEN status = 'active' AND support_nh = 1 THEN 1 ELSE 0 END) AS nh_count,
-                    SUM(CASE WHEN status = 'active' AND support_gwangju = 1 AND support_nh = 1 THEN 1 ELSE 0 END) AS both_count,
-                    SUM(CASE WHEN status = 'active' AND is_manual_locked = 1 THEN 1 ELSE 0 END) AS locked_count
-                FROM stores_master
-                """
-            ).fetchone()
-            manual_coord_count = conn.execute(
-                """
-                SELECT COUNT(*) AS cnt
-                FROM manual_coordinates mc
-                JOIN stores_master s ON s.id = mc.store_id
-                WHERE s.status = 'active'
-                """
-            ).fetchone()["cnt"]
-            sg_rows = conn.execute(
-                "SELECT sigungu, COUNT(*) AS cnt FROM stores_master WHERE status = 'active' GROUP BY sigungu ORDER BY cnt DESC, sigungu ASC"
-            ).fetchall()
-            cat_rows = conn.execute(
-                "SELECT category, COUNT(*) AS cnt FROM stores_master WHERE status = 'active' GROUP BY category ORDER BY cnt DESC"
-            ).fetchall()
-
-        active_count = int(agg["active_count"] or 0)
-        geocoded_count = int(agg["geocoded_count"] or 0)
-        rate = round((geocoded_count / active_count) * 100.0, 2) if active_count > 0 else 0.0
-        publish_state = self.get_publish_state()
-        return {
-            "allCount": int(agg["all_count"] or 0),
-            "activeCount": active_count,
-            "deletedCount": int(agg["deleted_count"] or 0),
-            "geocodedCount": geocoded_count,
-            "ungeocodedCount": int(agg["failed_count"] or 0),
-            "geocodeSuccessRate": rate,
-            "manualCoordCount": int(manual_coord_count or 0),
-            "manualLockedCount": int(agg["locked_count"] or 0),
-            "cardCounts": {
-                "GWANGJU_BANK": int(agg["gwangju_count"] or 0),
-                "NH_CARD": int(agg["nh_count"] or 0),
-                "BOTH": int(agg["both_count"] or 0),
-            },
-            "sigunguCounts": [{"sigungu": r["sigungu"], "count": int(r["cnt"])} for r in sg_rows],
-            "categoryCounts": [
-                {
-                    "category": r["category"],
-                    "categoryName": CATEGORY_BY_CODE[r["category"]].display_name
-                    if r["category"] in CATEGORY_BY_CODE
-                    else r["category"],
-                    "count": int(r["cnt"]),
+        with self._lock:
+            if self._stats_cache is not None:
+                return copy.deepcopy(self._stats_cache)
+            with self._connect() as conn:
+                agg = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS all_count,
+                        SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count,
+                        SUM(CASE WHEN status = 'deleted' THEN 1 ELSE 0 END) AS deleted_count,
+                        SUM(CASE WHEN status = 'active' AND latitude IS NOT NULL AND longitude IS NOT NULL THEN 1 ELSE 0 END) AS geocoded_count,
+                        SUM(CASE WHEN status = 'active' AND (latitude IS NULL OR longitude IS NULL) THEN 1 ELSE 0 END) AS failed_count,
+                        SUM(CASE WHEN status = 'active' AND support_gwangju = 1 THEN 1 ELSE 0 END) AS gwangju_count,
+                        SUM(CASE WHEN status = 'active' AND support_nh = 1 THEN 1 ELSE 0 END) AS nh_count,
+                        SUM(CASE WHEN status = 'active' AND support_gwangju = 1 AND support_nh = 1 THEN 1 ELSE 0 END) AS both_count,
+                        SUM(CASE WHEN status = 'active' AND is_manual_locked = 1 THEN 1 ELSE 0 END) AS locked_count
+                    FROM stores_master
+                    """
+                ).fetchone()
+                manual_coord_count = conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM manual_coordinates mc
+                    JOIN stores_master s ON s.id = mc.store_id
+                    WHERE s.status = 'active'
+                    """
+                ).fetchone()["cnt"]
+                sg_rows = conn.execute(
+                    "SELECT sigungu, COUNT(*) AS cnt FROM stores_master WHERE status = 'active' GROUP BY sigungu ORDER BY cnt DESC, sigungu ASC"
+                ).fetchall()
+                cat_rows = conn.execute(
+                    "SELECT category, COUNT(*) AS cnt FROM stores_master WHERE status = 'active' GROUP BY category ORDER BY cnt DESC"
+                ).fetchall()
+                publish_state = {
+                    "pendingChangesCount": int(
+                        self._get_setting(conn, "pending_changes_count", "0") or 0
+                    ),
+                    "lastPublishedVersion": self._get_setting(conn, "last_published_version", ""),
+                    "lastPublishedAt": self._get_setting(conn, "last_published_at", ""),
                 }
-                for r in cat_rows
-            ],
-            **publish_state,
-        }
+
+            active_count = int(agg["active_count"] or 0)
+            geocoded_count = int(agg["geocoded_count"] or 0)
+            rate = round((geocoded_count / active_count) * 100.0, 2) if active_count > 0 else 0.0
+            summary = {
+                "allCount": int(agg["all_count"] or 0),
+                "activeCount": active_count,
+                "deletedCount": int(agg["deleted_count"] or 0),
+                "geocodedCount": geocoded_count,
+                "ungeocodedCount": int(agg["failed_count"] or 0),
+                "geocodeSuccessRate": rate,
+                "manualCoordCount": int(manual_coord_count or 0),
+                "manualLockedCount": int(agg["locked_count"] or 0),
+                "cardCounts": {
+                    "GWANGJU_BANK": int(agg["gwangju_count"] or 0),
+                    "NH_CARD": int(agg["nh_count"] or 0),
+                    "BOTH": int(agg["both_count"] or 0),
+                },
+                "sigunguCounts": [{"sigungu": r["sigungu"], "count": int(r["cnt"])} for r in sg_rows],
+                "categoryCounts": [
+                    {
+                        "category": r["category"],
+                        "categoryName": CATEGORY_BY_CODE[r["category"]].display_name
+                        if r["category"] in CATEGORY_BY_CODE
+                        else r["category"],
+                        "count": int(r["cnt"]),
+                    }
+                    for r in cat_rows
+                ],
+                **publish_state,
+            }
+            self._stats_cache = summary
+            return copy.deepcopy(summary)
 
     def list_runs(self, *, page: int = 1, page_size: int = 20) -> dict[str, Any]:
         page = max(1, int(page))

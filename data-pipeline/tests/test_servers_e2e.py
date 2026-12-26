@@ -365,6 +365,27 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         dl_res = sess.get(f"{admin_url}/api/logs/download?file=big-tail.log", timeout=5)
         assert dl_res.status_code == 200
         assert len(dl_res.content) == big_log.stat().st_size
+
+        # 12. Keep-Alive 유휴 점유 방지(Connection: close), 미인증 /static/*.html 차단, 프리뷰 삭제, 공개 서버 405 검증
+        assert m1.headers.get("Connection", "").lower() == "close"
+        assert stores_res.headers.get("Connection", "").lower() == "close"
+        assert sess.patch(f"{pub_url}/manifest.json", timeout=5).status_code == 405
+        assert sess.options(f"{pub_url}/manifest.json", timeout=5).status_code == 405
+
+        anon_sess = requests.Session()
+        anon_sess.trust_env = False
+        assert anon_sess.get(f"{admin_url}/static/index.html", timeout=5).status_code == 404
+        assert anon_sess.get(f"{admin_url}/static/login.html", timeout=5).status_code == 404
+        anon_sess.close()
+
+        del_prev = sess.delete(
+            f"{admin_url}/api/uploads/preview/{mp_token}",
+            headers={"X-CSRF-Token": csrf},
+            timeout=5,
+        )
+        assert del_prev.status_code == 200
+        assert del_prev.json()["deleted"] is True
+        assert admin_srv.preview_store.get(mp_token) is None
     finally:
         admin_srv.shutdown()
         admin_srv.server_close()

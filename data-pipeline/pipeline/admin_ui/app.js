@@ -78,7 +78,18 @@ function setDistExpanded(expanded) {
 
 function renderDistributionPanel(stats) {
   const sgMap = new Map((stats.sigunguCounts || []).map((x) => [x.sigungu, x.count]));
+  const catMap = new Map((stats.categoryCounts || []).map((x) => [x.category, x.count]));
   const allSg = state.meta.sigunguList || [];
+  const allCats = state.meta.categories || [];
+  const sig = JSON.stringify({
+    sg: allSg.map((sg) => [sg, sgMap.get(sg) || 0]),
+    cat: allCats.map((c) => [c.code, catMap.get(c.code) || 0]),
+  });
+  if (sig === state.lastDistSignature) {
+    return;
+  }
+  state.lastDistSignature = sig;
+
   let zeroCount = 0;
   const sgHtml = allSg
     .map((sg) => {
@@ -91,16 +102,8 @@ function renderDistributionPanel(stats) {
     })
     .join("");
   $("distSigunguGrid").innerHTML = sgHtml;
-  $("distSigunguGrid")
-    .querySelectorAll("button[data-dist-sg]")
-    .forEach((btn) => {
-      btn.addEventListener("click", () => {
-        openStoresWithFilters({ stStatus: "active", stSigungu: btn.dataset.distSg });
-      });
-    });
 
-  const catMap = new Map((stats.categoryCounts || []).map((x) => [x.category, x.count]));
-  const catHtml = (state.meta.categories || [])
+  const catHtml = allCats
     .map((c) => {
       const cnt = catMap.get(c.code) || 0;
       return `<button type="button" class="dist-chip" data-dist-cat="${esc(c.code)}" title="${esc(c.displayName)} 사용처 목록 보기">
@@ -109,13 +112,6 @@ function renderDistributionPanel(stats) {
     })
     .join("");
   $("distCategoryGrid").innerHTML = catHtml;
-  $("distCategoryGrid")
-    .querySelectorAll("button[data-dist-cat]")
-    .forEach((btn) => {
-      btn.addEventListener("click", () => {
-        openStoresWithFilters({ stStatus: "active", stCategory: btn.dataset.distCat });
-      });
-    });
 
   const registeredSg = allSg.length - zeroCount;
   const otherCnt = catMap.get("OTHER") || 0;
@@ -274,6 +270,7 @@ async function executePublishBundle(triggerBtn) {
       state.latestStats = stats;
       bannerText = (policyData.policyInfo?.noticeBanner || "").trim();
     } catch (_) {}
+    if (state.sessionExpired) return;
 
     const activeCnt = stats?.activeCount ?? 0;
     const ungeocodedCnt = stats?.ungeocodedCount ?? 0;
@@ -427,6 +424,16 @@ function initTopbarAndKpi() {
   $("distToggleBtn").addEventListener("click", () => {
     const isHidden = $("distBody").classList.contains("hidden");
     setDistExpanded(isHidden);
+  });
+  $("distSigunguGrid").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-dist-sg]");
+    if (!btn) return;
+    openStoresWithFilters({ stStatus: "active", stSigungu: btn.dataset.distSg });
+  });
+  $("distCategoryGrid").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-dist-cat]");
+    if (!btn) return;
+    openStoresWithFilters({ stStatus: "active", stCategory: btn.dataset.distCat });
   });
   if (localStorage.getItem("culturemap_admin_dist_open") === "1") {
     setDistExpanded(true);

@@ -365,3 +365,163 @@ def test_audit_regressions_manual_coords_concurrency_and_validation(tmp_path: Pa
         snapshot_pending_count=snap,
     )
     assert db.get_publish_state()["pendingChangesCount"] == 2
+
+
+def test_audit_round2_coordinate_preservation_address_reset_and_lost_update(tmp_path: Path):
+    import sqlite3
+    import time
+    import pytest
+
+    from pipeline.geocoder import (
+        BaseGeocoderClient,
+        FAIL_REASON_NOOP_GEOCODER,
+        FAIL_REASON_TRANSIENT_ERROR,
+        GeocodeResult,
+    )
+    from pipeline.merger import SIGUNGU_SCOPE_SELECTED
+
+    db_path = tmp_path / "culturemap_r2.db"
+    db = CultureStoreDB(db_path)
+
+    # 1. 일시 API 오류/NoOp 지오코딩 실패 시 기존 정상·수동 좌표 보존 검증
+    manual_store = db.create_manual_store(
+        name="순천 보존테스트 서점",
+        category="BOOK_STATIONERY",
+        sigungu="순천시",
+        address="전남 순천시 중앙로 55",
+        latitude=34.9506,
+        longitude=127.4872,
+    )
+    transient_fail = GeocodeResult(
+        latitude=None,
+        longitude=None,
+        stage="transient_error",
+        fail_reason_code=FAIL_REASON_TRANSIENT_ERROR,
+        fail_reason_detail="일시 오류",
+    )
+    noop_fail = GeocodeResult(
+        latitude=None,
+        longitude=None,
+        stage="noop",
+        fail_reason_code=FAIL_REASON_NOOP_GEOCODER,
+        fail_reason_detail="키 미설정",
+    )
+    after_transient = db.apply_geocode_result(manual_store["id"], transient_fail)
+    assert after_transient is not None
+    assert after_transient["latitude"] == 34.9506
+    assert after_transient["isManualCoord"] is True
+
+    after_noop = db.apply_geocode_result(manual_store["id"], noop_fail)
+    assert after_noop is not None
+    assert after_noop["latitude"] == 34.9506
+    assert after_noop["isManualCoord"] is True
+
+    # 2. 주소 수정 시 이전 지오코딩 실패 메타데이터 및 geocode_failures 초기화 검증
+    fail_store = db.create_manual_store(
+        name="여수 주소수정 테스트",
+        category="OTHER",
+        sigungu="여수시",
+        address="전남 여수시 잘못된길 1",
+        is_manual_locked=False,
+    )
+    db.apply_geocode_result(
+        fail_store["id"],
+        GeocodeResult(
+            latitude=None,
+            longitude=None,
+            stage="failed",
+            fail_reason_code="no_result",
+            fail_reason_detail="검색 결과 없음",
+            attempted_queries=("전라남도 여수시 잘못된길 1",),
+        ),
+    )
+    assert db.get_store(fail_store["id"])["geocodeFailReasonCode"] == "no_result"
+    assert db.get_store(fail_store["id"])["attemptedQueries"] == ["전라남도 여수시 잘못된길 1"]
+
+    updated = db.update_store(fail_store["id"], {"address": "전남 여수시 진남로 10"})
+    assert updated is not None
+    assert updated["geocodeStatus"] == "pending"
+    assert updated["geocodeFailReasonCode"] == ""
+    assert updated["geocodeFailReasonDetail"] == ""
+    assert updated["attemptedQueries"] == []
+
+    # 3. scoped_sync + SELECTED_SIGUNGU 빈 목록 / 잘못된 시·군명 검증
+    with pytest.raises(ValueError, match="1개 이상"):
+        ImportOptions(
+            card_scope=CARD_GWANGJU_BANK,
+            merge_mode=MERGE_MODE_SCOPED_SYNC,
+            sigungu_scope=SIGUNGU_SCOPE_SELECTED,
+            selected_sigungu=(),
+        ).validate()
+    with pytest.raises(ValueError, match="유효하지 않은 시·군명"):
+        ImportOptions(
+            card_scope=CARD_GWANGJU_BANK,
+            merge_mode=MERGE_MODE_SCOPED_SYNC,
+            sigungu_scope=SIGUNGU_SCOPE_SELECTED,
+            selected_sigungu=("없는시",),
+        ).validate()
+
+    # 4. 지오코딩 진행 중 수동 삭제된 매장에 대한 Lost Update 방어 검증
+    race_store = db.create_manual_store(
+        name="목포 동시삭제 서점",
+        category="BOOK_STATIONERY",
+        sigungu="목포시",
+        address="전남 목포시 영산로 10",
+        support_gwangju=True,
+        support_nh=False,
+        is_manual_locked=False,
+    )
+
+    class _DeleteDuringGeocodeClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.deleted = False
+
+        def search_address(self, query: str):
+            if not self.deleted:
+                self.deleted = True
+                time.sleep(1.1)  # started_at(초 단위) 이후로 확실히 진행
+                db.delete_store(race_store["id"])
+            return (34.8118, 126.3922), False
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            return None, False
+
+    plan_lu = build_import_plan(
+        db,
+        [RawImportRow(2, "목포 동시삭제 서점", "전남 목포시 영산로 10", "목포시", "서점", "061-244-0000")],
+        ImportOptions(card_scope=CARD_GWANGJU_BANK, merge_mode=MERGE_MODE_UPSERT),
+    )
+    commit_import_plan(
+        db,
+        plan_lu,
+        filename="lost_update.xlsx",
+        geocoder=StoreGeocoder(_DeleteDuringGeocodeClient()),
+    )
+    assert db.get_store(race_store["id"])["status"] == "deleted"
+
+    # 5. 서버 비정상 종료로 고착된 import_runs(status='running') 재기동 시 자동 failed 복구 검증
+    raw_conn = sqlite3.connect(str(db_path))
+    try:
+        with raw_conn:
+            raw_conn.execute(
+                """
+                INSERT INTO import_runs (run_type, started_at, status, filename)
+                VALUES ('upload', '2026-12-26T10:00:00+09:00', 'running', 'crashed.xlsx')
+                """
+            )
+    finally:
+        raw_conn.close()
+    db_reopened = CultureStoreDB(db_path)
+    runs = db_reopened.list_runs(page=1, page_size=5)["items"]
+    crashed = [r for r in runs if r["filename"] == "crashed.xlsx"][0]
+    assert crashed["status"] == "failed"
+    assert "재시작" in (crashed["error_message"] or "")
+
+    # 6. get_summary_stats 캐시 적중 및 변경 시 무효화 검증
+    s_before = db_reopened.get_summary_stats()
+    assert db_reopened._stats_cache is not None
+    s_cached = db_reopened.get_summary_stats()
+    assert s_cached == s_before
+    db_reopened.increment_pending_changes(1)
+    assert db_reopened._stats_cache is None
+    assert db_reopened.get_summary_stats()["pendingChangesCount"] == s_before["pendingChangesCount"] + 1

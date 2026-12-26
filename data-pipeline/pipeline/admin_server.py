@@ -9,6 +9,7 @@ import logging
 import mimetypes
 import os
 import re
+import socket
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -59,7 +60,18 @@ logger = logging.getLogger(__name__)
 ADMIN_UI_DIR = Path(__file__).resolve().parent / "admin_ui"
 DEFAULT_ADMIN_MAX_WORKERS = 16
 DEFAULT_MAX_UPLOAD_MB = 20
+DEFAULT_PREVIEW_MAX_TOTAL_BYTES = 60 * 1024 * 1024
 _MAX_BATCH_REGEOCODE = 50
+_ADMIN_BUSY_503_RESPONSE = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    b"Content-Length: 25\r\n"
+    b"Retry-After: 3\r\n"
+    b"Connection: close\r\n"
+    b"Cache-Control: no-store\r\n"
+    b"X-Content-Type-Options: nosniff\r\n\r\n"
+    b'{"error":"server_busy"}\r\n'
+)
 
 
 @dataclass
@@ -75,11 +87,18 @@ class StagedUpload:
 
 
 class UploadPreviewStore:
-    """미리보기(Dry-Run) 중인 업로드 파일을 TTL 기반으로 안전 보관한다."""
+    """미리보기(Dry-Run) 중인 업로드 파일을 TTL·총 메모리 상한 기반으로 안전 보관한다."""
 
-    def __init__(self, *, ttl_seconds: float = 1800.0, max_items: int = 10) -> None:
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = 1800.0,
+        max_items: int = 10,
+        max_total_bytes: int = DEFAULT_PREVIEW_MAX_TOTAL_BYTES,
+    ) -> None:
         self.ttl_seconds = ttl_seconds
-        self.max_items = max_items
+        self.max_items = max(1, int(max_items))
+        self.max_total_bytes = max(1024 * 1024, int(max_total_bytes))
         self._lock = threading.Lock()
         self._items: dict[str, StagedUpload] = {}
 
@@ -88,11 +107,19 @@ class UploadPreviewStore:
         for k in expired:
             del self._items[k]
 
+    def _total_bytes_locked(self) -> int:
+        return sum(len(v.raw_bytes) for v in self._items.values())
+
     def put(self, item: StagedUpload) -> StagedUpload:
         now = time.monotonic()
         with self._lock:
             self._purge_locked(now)
-            while len(self._items) >= self.max_items:
+            self._items.pop(item.token, None)
+            item_size = len(item.raw_bytes)
+            while self._items and (
+                len(self._items) >= self.max_items
+                or (self._total_bytes_locked() + item_size) > self.max_total_bytes
+            ):
                 del self._items[next(iter(self._items))]
             self._items[item.token] = item
         return item
@@ -161,6 +188,12 @@ class UploadPreviewStore:
         with self._lock:
             return self._items.pop(token, None)
 
+    def delete(self, token: str) -> bool:
+        if not token:
+            return False
+        with self._lock:
+            return self._items.pop(token, None) is not None
+
 
 @dataclass
 class BackgroundJobState:
@@ -194,11 +227,16 @@ def parse_multipart_form_data(
     content_type: str, body: bytes
 ) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]]:
     """표준 email.parser 기반 multipart/form-data 파서 (Python 3.12~3.15 호환)."""
-    raw_msg = (
-        f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-        + body
+    safe_ctype = (content_type or "").replace("\r", "").replace("\n", "")
+    header_bytes = (
+        f"Content-Type: {safe_ctype}\r\nMIME-Version: 1.0\r\n\r\n".encode(
+            "latin-1", errors="ignore"
+        )
     )
-    msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(raw_msg)
+    parser = email.parser.BytesFeedParser(policy=email.policy.default)
+    parser.feed(header_bytes)
+    parser.feed(body)
+    msg = parser.close()
     if not msg.is_multipart():
         raise ValueError("multipart/form-data 형식이 아닙니다.")
 
@@ -235,6 +273,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
         build_meta: dict[str, str],
         notifier: Optional[BaseNotifier] = None,
         notify_on_publish: bool = True,
+        notify_geocode_fail_rate_threshold: float = 0.10,
         max_upload_bytes: int = DEFAULT_MAX_UPLOAD_MB * 1024 * 1024,
         max_workers: int = DEFAULT_ADMIN_MAX_WORKERS,
     ) -> None:
@@ -246,8 +285,12 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.build_meta = build_meta
         self.notifier = notifier or NoOpNotifier()
         self.notify_on_publish = notify_on_publish
+        self.notify_geocode_fail_rate_threshold = max(
+            0.0, min(1.0, float(notify_geocode_fail_rate_threshold))
+        )
         self.max_upload_bytes = max(1024 * 1024, int(max_upload_bytes))
         self._worker_semaphore = threading.BoundedSemaphore(max(1, int(max_workers)))
+        self._reject_semaphore = threading.BoundedSemaphore(8)
         self.preview_store = UploadPreviewStore()
         self._job_lock = threading.Lock()
         self._publish_lock = threading.Lock()
@@ -256,9 +299,34 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.job_state = BackgroundJobState()
         super().__init__(server_address, AdminRequestHandler)
 
+    def _reject_busy_async(self, request) -> None:
+        if not self._reject_semaphore.acquire(blocking=False):
+            self.close_request(request)
+            return
+
+        def _runner() -> None:
+            try:
+                request.settimeout(0.05)
+                try:
+                    request.recv(4096)
+                except OSError:
+                    pass
+                request.sendall(_ADMIN_BUSY_503_RESPONSE)
+                try:
+                    request.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+            except OSError:
+                pass
+            finally:
+                self.close_request(request)
+                self._reject_semaphore.release()
+
+        threading.Thread(target=_runner, name="culturemap-admin-busy-503", daemon=True).start()
+
     def process_request(self, request, client_address) -> None:
         if not self._worker_semaphore.acquire(blocking=False):
-            self.close_request(request)
+            self._reject_busy_async(request)
             return
         try:
             super().process_request(request, client_address)
@@ -270,6 +338,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            self.geocoder.close_current_thread_session()
+            self.notifier.close_current_thread_session()
             self._worker_semaphore.release()
 
     def get_job_snapshot(self) -> dict[str, Any]:
@@ -290,9 +360,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
     def publish_bundle(self, *, trigger: str = "manual") -> dict[str, Any]:
         """현재 DB의 active 매장과 policyInfo로 원자적 앱 번들을 생성·배포한다."""
         with self._publish_lock:
-            snapshot_pending = self.db.get_publish_state()["pendingChangesCount"]
-            stores = self.db.get_all_active_normalized_stores()
-            policy = self.db.get_policy_info()
+            snapshot_pending, stores, policy = self.db.get_publish_snapshot()
             artifact = build_atomic_bundle(
                 stores,
                 self.public_dir,
@@ -384,6 +452,18 @@ class AdminHTTPServer(ThreadingHTTPServer):
                     geocoder=self.geocoder,
                     progress_callback=_progress,
                 )
+                geo_targets = sum(1 for a in plan.actions if a.needs_geocode)
+                geo_failed = int(result.get("geocodeFailedInRun") or 0)
+                if (
+                    geo_targets > 0
+                    and self.notify_geocode_fail_rate_threshold > 0
+                    and (geo_failed / geo_targets) >= self.notify_geocode_fail_rate_threshold
+                ):
+                    fail_pct = (geo_failed / geo_targets) * 100.0
+                    self.notifier.notify_error_async(
+                        f"전남청년 문화복지맵 업로드 지오코딩 실패율 경고 ({staged.filename})\n"
+                        f"• 대상 {geo_targets:,}건 중 {geo_failed:,}건 실패 ({fail_pct:.1f}%)"
+                    )
                 if publish_after:
                     with self._job_lock:
                         self.job_state.phase = "앱 번들 배포 중..."
@@ -404,6 +484,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
                     self.job_state.phase = "오류"
                     self.job_state.finished_at = datetime.now(KST).isoformat(timespec="seconds")
                     self.job_state.last_error = str(exc)
+            finally:
+                self.geocoder.close_current_thread_session()
 
         if synchronous:
             _worker()
@@ -506,6 +588,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
                     self.job_state.phase = "오류"
                     self.job_state.finished_at = datetime.now(KST).isoformat(timespec="seconds")
                     self.job_state.last_error = str(exc)
+            finally:
+                self.geocoder.close_current_thread_session()
 
         if synchronous:
             _worker()
@@ -631,6 +715,7 @@ class AdminRequestHandler(
         content_length: int,
         extra_headers: Optional[list[tuple[str, str]]] = None,
     ) -> None:
+        self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(content_length))
@@ -638,8 +723,7 @@ class AdminRequestHandler(
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        if self.close_connection:
-            self.send_header("Connection", "close")
+        self.send_header("Connection", "close")
         if extra_headers:
             for k, v in extra_headers:
                 self.send_header(k, v)
@@ -683,9 +767,11 @@ class AdminRequestHandler(
                 self.wfile.write(chunk)
 
     def _redirect(self, location: str) -> None:
+        self.close_connection = True
         self.send_response(HTTPStatus.FOUND)
         self.send_header("Location", location)
         self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
         self.end_headers()
 
     def _serve_static(self, rel_name: str) -> None:
@@ -769,7 +855,11 @@ class AdminRequestHandler(
             self._serve_static("index.html")
             return
         if path.startswith("/static/"):
-            self._serve_static(path[len("/static/") :])
+            rel_name = path[len("/static/") :]
+            if Path(rel_name).suffix.lower() == ".html":
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                return
+            self._serve_static(rel_name)
             return
 
         if path == "/api/me":
@@ -948,6 +1038,11 @@ class AdminRequestHandler(
 
     def _handle_delete(self) -> None:
         path = urlsplit(self.path).path
+
+        m_prev = re.match(r"^/api/uploads/preview/([^/]+)$", path)
+        if m_prev:
+            self._route_delete_preview(m_prev.group(1))
+            return
 
         m_coord = re.match(r"^/api/stores/([^/]+)/coordinates$", path)
         if m_coord:

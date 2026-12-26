@@ -357,8 +357,17 @@ class AdminUploadRoutesMixin:
             logger.exception("엑셀 미리보기 오류: %s", exc)
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
-                {"error": "preview_internal_error", "message": str(exc)},
+                {
+                    "error": "preview_internal_error",
+                    "message": "엑셀 미리보기 처리 중 서버 오류가 발생했습니다.",
+                },
             )
+
+    def _route_delete_preview(self, raw_token: str) -> None:
+        if not self._require_auth(check_csrf=True):
+            return
+        removed = self.server.preview_store.delete(unquote(raw_token))
+        self._send_json(HTTPStatus.OK, {"deleted": removed})
 
     def _route_upload_commit(self) -> None:
         if not self._require_auth(check_csrf=True):
@@ -404,7 +413,10 @@ class AdminUploadRoutesMixin:
             logger.exception("번들 배포 실패: %s", exc)
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
-                {"error": "publish_failed", "message": str(exc)},
+                {
+                    "error": "publish_failed",
+                    "message": "번들 배포 중 서버 오류가 발생했습니다.",
+                },
             )
             return
         self._send_json(HTTPStatus.OK, pub)
@@ -614,7 +626,15 @@ class AdminStoreRoutesMixin:
             support_nh=item["supportNh"],
         )
         res, _ = self.server.geocoder.geocode_one(ns, bypass_cache=True)
+        had_existing_coord = item["latitude"] is not None and item["longitude"] is not None
         updated = self.server.db.apply_geocode_result(sid, res)
+        preserved_existing = (
+            not res.ok
+            and had_existing_coord
+            and updated is not None
+            and updated["latitude"] is not None
+            and updated["longitude"] is not None
+        )
         self._send_json(
             HTTPStatus.OK,
             {
@@ -622,6 +642,7 @@ class AdminStoreRoutesMixin:
                 "geocoded": res.ok,
                 "stage": res.stage,
                 "detail": res.fail_reason_detail,
+                "preservedExisting": preserved_existing,
             },
         )
 
