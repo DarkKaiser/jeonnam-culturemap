@@ -477,7 +477,7 @@ thead th.sortable:hover {
   white-space: nowrap;
 }
 .cell-ellipsis {
-  max-width: 280px;
+  max-width: 360px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -485,11 +485,47 @@ thead th.sortable:hover {
 .cell-sub {
   font-size: 11px;
   color: var(--muted);
-  max-width: 260px;
+  max-width: 420px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-top: 2px;
+}
+.run-file-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 420px;
+}
+.run-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-file-row .badge {
+  flex-shrink: 0;
+}
+.preview-dist-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dist-chip-static {
+  cursor: default;
+}
+.dist-chip-static:hover {
+  border-color: var(--border);
+  color: var(--text);
+}
+.dist-chip-warn {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(217, 119, 6, 0.1);
+  color: var(--warn);
 }
 .page-jump-input {
   width: 64px !important;
@@ -719,5 +755,54 @@ tbody tr.row-active:hover { background: rgba(2, 132, 199, 0.16); }
   font-size: 11px;
   color: var(--muted);
   margin-top: 3px;
+  word-break: break-word;
+}
+.drawer-unified-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(2, 132, 199, 0.12);
+  border: 1px solid rgba(2, 132, 199, 0.32);
+  font-size: 12px;
+  font-weight: 600;
+}
+.candidate-search-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+.candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.candidate-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.candidate-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.candidate-item-meta {
+  font-size: 11px;
+  color: var(--muted);
   word-break: break-word;
 }

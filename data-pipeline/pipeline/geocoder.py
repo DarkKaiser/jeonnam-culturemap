@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 import requests
 
@@ -257,6 +257,12 @@ class BaseGeocoderClient:
     ) -> tuple[Optional[tuple[float, float]], bool]:
         raise NotImplementedError
 
+    def search_candidates(
+        self, query: str, *, sigungu: str = "", limit: int = 5
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """관리자 UI 좌표 보정용 후보 목록((후보 리스트, transient_error 여부)) 반환."""
+        return [], False
+
 
 class NoOpGeocoderClient(BaseGeocoderClient):
     def search_address(self, query: str) -> tuple[Optional[tuple[float, float]], bool]:
@@ -366,6 +372,109 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                 continue
             return (lat, lng), False
         return None, False
+
+    def search_candidates(
+        self, query: str, *, sigungu: str = "", limit: int = 5
+    ) -> tuple[list[dict[str, Any]], bool]:
+        q = clean_text(query)
+        if not q:
+            return [], False
+        limit = max(1, min(10, int(limit)))
+
+        candidates: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, float, float]] = set()
+        had_transient = False
+
+        # 1. 키워드(장소) 검색 우선 — 상호명/건물명 검색 시 가장 직관적인 후보 제공
+        kw_data, kw_transient = self._get_json(self.KEYWORD_URL, {"query": q, "size": limit})
+        if kw_transient:
+            had_transient = True
+        elif kw_data:
+            for doc in kw_data.get("documents") or []:
+                try:
+                    lat = round(float(doc["y"]), 7)
+                    lng = round(float(doc["x"]), 7)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                road_addr = clean_text(str(doc.get("road_address_name") or ""))
+                lot_addr = clean_text(str(doc.get("address_name") or ""))
+                place_name = clean_text(str(doc.get("place_name") or "")) or road_addr or lot_addr
+                addr = road_addr or lot_addr
+                dedup_key = (place_name, round(lat, 5), round(lng, 5))
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
+                candidates.append(
+                    {
+                        "source": "keyword",
+                        "placeName": place_name,
+                        "roadAddress": road_addr,
+                        "lotAddress": lot_addr,
+                        "address": addr,
+                        "latitude": lat,
+                        "longitude": lng,
+                        "inJeonnam": _is_valid_jeonnam_coord(lat, lng, sigungu or ""),
+                        "categoryName": clean_text(str(doc.get("category_name") or "")),
+                    }
+                )
+
+        # 2. 주소 검색 보강 — 도로명/지번 주소 직접 입력 시 정확한 건물 좌표 확보
+        addr_data, addr_transient = self._get_json(self.ADDRESS_URL, {"query": q, "size": limit})
+        if addr_transient:
+            had_transient = True
+        elif addr_data:
+            for doc in addr_data.get("documents") or []:
+                addr_type = str(doc.get("address_type") or "").upper()
+                if addr_type == "REGION":
+                    continue
+                try:
+                    lat = round(float(doc["y"]), 7)
+                    lng = round(float(doc["x"]), 7)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                road_obj = doc.get("road_address") or {}
+                lot_obj = doc.get("address") or {}
+                road_addr = clean_text(str(road_obj.get("address_name") or ""))
+                lot_addr = clean_text(str(lot_obj.get("address_name") or doc.get("address_name") or ""))
+                building = clean_text(str(road_obj.get("building_name") or ""))
+                addr = road_addr or lot_addr
+                place_name = building or addr
+                dedup_key = (place_name, round(lat, 5), round(lng, 5))
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
+                candidates.append(
+                    {
+                        "source": "address",
+                        "placeName": place_name,
+                        "roadAddress": road_addr,
+                        "lotAddress": lot_addr,
+                        "address": addr,
+                        "latitude": lat,
+                        "longitude": lng,
+                        "inJeonnam": _is_valid_jeonnam_coord(lat, lng, sigungu or ""),
+                        "categoryName": "도로명/지번 주소",
+                    }
+                )
+
+        if not candidates:
+            return [], had_transient
+
+        short_sg = sigungu[:-1] if len(sigungu) >= 2 else sigungu
+
+        def _rank(item: dict[str, Any]) -> tuple[int, int, int]:
+            addr_text = f"{item['roadAddress']} {item['lotAddress']}"
+            sg_match = 0
+            if sigungu and (sigungu in addr_text or (short_sg and f"전남 {short_sg}" in addr_text)):
+                sg_match = 1
+            return (
+                0 if sg_match else 1,
+                0 if item["inJeonnam"] else 1,
+                0 if item["source"] == "keyword" else 1,
+            )
+
+        candidates.sort(key=_rank)
+        return candidates[:limit], False
 
 
 def _apply_typos(text: str, extra_typos: tuple[tuple[str, str], ...] = ()) -> str:
@@ -575,6 +684,38 @@ class StoreGeocoder:
         if self.cache is not None:
             self.cache.put_batch([(cache_key, fail_res)])
         return fail_res, api_calls
+
+    def search_candidates(
+        self, query: str, *, sigungu: str = "", limit: int = 5
+    ) -> dict[str, Any]:
+        """관리자 드로어 좌표 보정용 카카오 주소·장소 후보를 조회한다."""
+        q = clean_text(query)
+        if not q:
+            raise ValueError("검색할 상호명 또는 주소를 입력해 주세요.")
+        if isinstance(self.client, NoOpGeocoderClient):
+            return {
+                "available": False,
+                "transientError": False,
+                "query": q,
+                "message": "KAKAO_REST_API_KEY가 설정되지 않아 후보 검색을 사용할 수 없습니다.",
+                "items": [],
+            }
+        items, transient = self.client.search_candidates(q, sigungu=sigungu, limit=limit)
+        if transient and not items:
+            return {
+                "available": True,
+                "transientError": True,
+                "query": q,
+                "message": "카카오 로컬 API 일시 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
+                "items": [],
+            }
+        return {
+            "available": True,
+            "transientError": False,
+            "query": q,
+            "message": "",
+            "items": items,
+        }
 
     def geocode_stores(
         self,

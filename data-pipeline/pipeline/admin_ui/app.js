@@ -960,6 +960,11 @@
     try {
       const data = await api("/api/status", { redirectOn401: false });
       const wasDisconnected = state.connFailureCount >= 2 || state.sessionExpired;
+      if (wasDisconnected) {
+        const me = await api("/api/me", { redirectOn401: false });
+        state.csrfToken = me.csrfToken;
+        state.username = me.username;
+      }
       state.connFailureCount = 0;
       state.sessionExpired = false;
       if (wasDisconnected) {
@@ -1390,6 +1395,44 @@
       targetBar.classList.add("hidden");
     }
 
+    const sgCountsEntries = Object.entries(p.sigunguCounts || {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ko"));
+    const catCounts = Array.isArray(p.categoryCounts) ? p.categoryCounts : [];
+    const distBox = $("prevDistBox");
+    if (sgCountsEntries.length > 0 || catCounts.length > 0) {
+      $("prevSigunguChips").innerHTML = sgCountsEntries.length > 0
+        ? sgCountsEntries
+            .map(([sg, cnt]) => `<span class="dist-chip dist-chip-static"><span>${esc(sg)}</span><span class="dist-chip-count">${Number(cnt).toLocaleString()}</span></span>`)
+            .join("")
+        : `<span class="muted">유입 시·군 없음</span>`;
+
+      const incomingTotal = Math.max(0, Number(p.incomingUniqueCount || 0));
+      let otherCnt = 0;
+      $("prevCategoryChips").innerHTML = catCounts.length > 0
+        ? catCounts
+            .map((c) => {
+              const cnt = Number(c.count || 0);
+              const isOther = c.category === "OTHER";
+              if (isOther) otherCnt = cnt;
+              const pct = incomingTotal > 0 ? Math.round((cnt / incomingTotal) * 100) : 0;
+              const warnCls = isOther && incomingTotal >= 5 && pct >= 20 ? " dist-chip-warn" : "";
+              return `<span class="dist-chip dist-chip-static${warnCls}"><span>${esc(c.categoryName || c.category)}</span><span class="dist-chip-count">${cnt.toLocaleString()} (${pct}%)</span></span>`;
+            })
+            .join("")
+        : `<span class="muted">분류된 업종 없음</span>`;
+
+      const otherPct = incomingTotal > 0 ? Math.round((otherCnt / incomingTotal) * 100) : 0;
+      const otherWarnBadge = $("prevOtherWarnBadge");
+      if (incomingTotal >= 5 && otherPct >= 20) {
+        otherWarnBadge.textContent = `기타(OTHER) 비중 ${otherPct}% (${otherCnt.toLocaleString()}곳) — 업종 컬럼 매핑 확인 권장`;
+        otherWarnBadge.classList.remove("hidden");
+      } else {
+        otherWarnBadge.classList.add("hidden");
+      }
+      distBox.classList.remove("hidden");
+    } else {
+      distBox.classList.add("hidden");
+    }
+
     const mismatchWarn = $("prevCardMismatchWarn");
     const cardScope = $("upCardScope").value;
     const citySet = new Set(state.meta.citySigungu || []);
@@ -1486,6 +1529,7 @@
     state.previewData = null;
     $("commitPublishAfter").checked = false;
     $("prevRawSampleWrap").classList.add("hidden");
+    $("prevDistBox").classList.add("hidden");
     $("prevCardMismatchWarn").classList.add("hidden");
     $("toggleRawSampleBtn").setAttribute("aria-expanded", "false");
     $("toggleRawSampleBtn").textContent = "원본 시트 미리보기 (상위 10행)";
@@ -1507,6 +1551,7 @@
     const removed = plan?.removedCount || 0;
     const stripped = plan?.cardStrippedCount || 0;
     const publishAfter = $("commitPublishAfter").checked;
+    const isNoOp = (plan?.totalChangeCount || 0) === 0 && (plan?.needsGeocodeCount || 0) === 0;
     if (removed > 0 || stripped > 0 || publishAfter) {
       const targetSg = Array.isArray(plan?.targetSigungu) ? plan.targetSigungu : [];
       const summaryItems = [
@@ -1536,6 +1581,20 @@
         okVariant: removed > 0 ? "btn-danger" : "btn-primary",
       });
       if (!ok) return;
+    } else if (isNoOp) {
+      const ok = await openConfirmModal({
+        title: "변동 사항 없음 확인",
+        message: "신규·수정·카드병합·삭제 및 지오코딩 대상이 모두 0건입니다.\n그래도 빈 업로드 이력을 기록하시겠습니까?",
+        alertText: "동일 파일을 중복 업로드했거나 컬럼 매핑이 비어 있을 수 있습니다.",
+        alertVariant: "alert-warn",
+        summaryItems: [
+          { label: "유효 유입 매장", value: `${(plan?.incomingUniqueCount || 0).toLocaleString()}곳` },
+          { label: "중복/동일 스킵", value: `${((plan?.skippedCount || 0) + (plan?.duplicateInFileCount || 0)).toLocaleString()}건` },
+        ],
+        okText: "빈 이력으로 실행",
+        okVariant: "btn-primary",
+      });
+      if (!ok) return;
     }
     await withBusy($("commitUploadBtn"), "반영 요청 중...", async () => {
       try {
@@ -1551,6 +1610,7 @@
         state.previewData = null;
         $("commitPublishAfter").checked = false;
         $("prevRawSampleWrap").classList.add("hidden");
+        $("prevDistBox").classList.add("hidden");
         $("prevCardMismatchWarn").classList.add("hidden");
         $("toggleRawSampleBtn").setAttribute("aria-expanded", "false");
         $("toggleRawSampleBtn").textContent = "원본 시트 미리보기 (상위 10행)";
@@ -1631,7 +1691,7 @@
           return `<tr>
             <td class="num">#${r.id}</td>
             <td style="white-space:nowrap;">${typeBadge}${statusBadge}</td>
-            <td><div class="cell-ellipsis" title="${esc(r.filename)}">${esc(r.filename)} ${r.published_version ? `<span class="badge badge-neutral">${esc(r.published_version)}</span>` : ""}</div>${subHtml}</td>
+            <td><div class="run-file-row"><span class="run-file-name" title="${esc(r.filename)}">${esc(r.filename)}</span>${r.published_version ? `<span class="badge badge-neutral">${esc(r.published_version)}</span>` : ""}</div>${subHtml}</td>
             <td class="muted">${esc(scopeLabel)} / ${esc(modeLabel)}</td>
             <td class="num">+${Number(r.added_count).toLocaleString()}</td>
             <td class="num">${Number(r.updated_count).toLocaleString()}</td>
@@ -2145,12 +2205,19 @@
       $("stLastBtn").disabled = data.page >= state.storesTotalPages;
 
       if (!data.items.length) {
-        state.currentListIds = [];
+        if (state.activeTab === "stores") {
+          state.currentListIds = [];
+          updateDrawerNav();
+        }
         tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;">검색 결과가 없습니다.</td></tr>`;
         updateStoreBulkUI();
-        return;
+        return [];
       }
       const listIds = data.items.map((s) => s.id);
+      if (state.activeTab === "stores" && !$("drawerOverlay").classList.contains("hidden")) {
+        state.currentListIds = listIds;
+        updateDrawerNav();
+      }
       tbody.innerHTML = data.items
         .map((s) => {
           const geoBadge = s.latitude != null
@@ -2185,10 +2252,12 @@
       bindShiftRangeSelect(tbody, ".st-chk", updateStoreBulkUI);
       updateStoreBulkUI();
       syncActiveRowHighlight();
+      return listIds;
     } catch (e) {
       tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;">사용처 조회 실패: ${esc(e.message)}</td></tr>`;
       showToast(`사용처 조회 오류: ${e.message}`, "error");
       updateStoreBulkUI();
+      return null;
     }
   }
 
@@ -2342,6 +2411,7 @@
     const basicDirty = isDrawerBasicDirty();
     const coordDirty = isDrawerCoordDirty();
     $("drDirtyBadge").classList.toggle("hidden", !(basicDirty || coordDirty));
+    $("drUnifiedSaveBar").classList.toggle("hidden", !(basicDirty && coordDirty));
     const resetBasicBtn = $("drResetBasicBtn");
     if (resetBasicBtn) resetBasicBtn.disabled = !basicDirty;
     const resetCoordBtn = $("drResetCoordBtn");
@@ -2385,14 +2455,40 @@
     localStorage.setItem("culturemap_admin_dr_autonext", $("drAutoNext").checked ? "1" : "0");
   });
 
-  function maybeAutoAdvanceDrawer() {
+  async function reloadActiveStoreList() {
+    if (state.activeTab === "stores") return loadStores();
+    if (state.activeTab === "failures") return loadFailures();
+    return null;
+  }
+
+  function maybeAutoAdvanceDrawer({ prevId = "", prevIdx = -1, reloadedIds = null, ignoreBasicDirty = false } = {}) {
     if (!$("drAutoNext").checked) return;
-    if (isDrawerBasicDirty()) {
+    if (!ignoreBasicDirty && isDrawerBasicDirty()) {
       showToast("미저장 기본 정보가 있어 다음 매장 자동 이동을 보류했습니다.", "info");
       return;
     }
+    const targetId = prevId || state.currentStore?.id || "";
+    if (Array.isArray(reloadedIds)) {
+      if (!reloadedIds.length) {
+        showToast("현재 목록의 남은 매장을 모두 처리했습니다.", "success");
+        return;
+      }
+      const curIdx = reloadedIds.indexOf(targetId);
+      if (curIdx >= 0) {
+        if (curIdx < reloadedIds.length - 1) {
+          openStoreDrawer(reloadedIds[curIdx + 1], reloadedIds, { scrollRow: true });
+        } else {
+          showToast("현재 목록의 마지막 매장입니다.", "info");
+        }
+      } else {
+        const nextIdx = Math.min(Math.max(prevIdx, 0), reloadedIds.length - 1);
+        openStoreDrawer(reloadedIds[nextIdx], reloadedIds, { scrollRow: true });
+      }
+      return;
+    }
+
     const ids = state.currentListIds || [];
-    const idx = state.currentStore ? ids.indexOf(state.currentStore.id) : -1;
+    const idx = targetId ? ids.indexOf(targetId) : -1;
     if (idx >= 0 && idx < ids.length - 1) {
       openStoreDrawer(ids[idx + 1], null, { scrollRow: true });
     } else if (idx >= 0 && idx === ids.length - 1) {
@@ -2449,6 +2545,132 @@
       .join("");
   }
 
+  function resetDrawerCandidateSearch(s) {
+    const qInput = $("drCandidateQuery");
+    if (qInput) {
+      qInput.value = s ? `${s.sigungu || ""} ${s.name || ""}`.trim() : "";
+    }
+    $("drCandidateStatus").classList.add("hidden");
+    $("drCandidateStatus").textContent = "";
+    $("drCandidateList").classList.add("hidden");
+    $("drCandidateList").innerHTML = "";
+  }
+
+  async function searchDrawerCandidates() {
+    if (!state.currentStore) return;
+    const query = $("drCandidateQuery").value.trim();
+    if (!query) {
+      showToast("검색할 상호명 또는 주소를 입력해 주세요.", "warn");
+      $("drCandidateQuery").focus();
+      return;
+    }
+    const statusEl = $("drCandidateStatus");
+    const listEl = $("drCandidateList");
+    await withBusy($("drCandidateSearchBtn"), "검색 중...", async () => {
+      try {
+        const p = new URLSearchParams({
+          q: query,
+          sigungu: $("drSigungu").value || state.currentStore.sigungu || "",
+          limit: "5",
+        });
+        const data = await api(`/api/geocode/candidates?${p.toString()}`);
+        if (!data.available) {
+          statusEl.textContent = data.message || "카카오 API 키가 설정되지 않았습니다.";
+          statusEl.classList.remove("hidden");
+          listEl.classList.add("hidden");
+          listEl.innerHTML = "";
+          return;
+        }
+        if (data.transientError) {
+          statusEl.textContent = data.message || "카카오 API 일시 오류가 발생했습니다.";
+          statusEl.classList.remove("hidden");
+          listEl.classList.add("hidden");
+          listEl.innerHTML = "";
+          return;
+        }
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (!items.length) {
+          statusEl.textContent = `"${query}"에 일치하는 카카오 장소·주소 후보가 없습니다.`;
+          statusEl.classList.remove("hidden");
+          listEl.classList.add("hidden");
+          listEl.innerHTML = "";
+          return;
+        }
+        statusEl.textContent = `후보 ${items.length}건 — 원하는 항목을 클릭해 좌표를 적용하세요.`;
+        statusEl.classList.remove("hidden");
+        listEl.innerHTML = items
+          .map((item, idx) => {
+            const srcBadge = item.source === "address"
+              ? `<span class="badge badge-neutral">주소</span>`
+              : `<span class="badge badge-info">장소</span>`;
+            const outBadge = item.inJeonnam
+              ? ""
+              : ` <span class="badge badge-warn">전남 범위 밖</span>`;
+            const addrLine = item.roadAddress || item.lotAddress || item.address || "-";
+            const subLot = item.roadAddress && item.lotAddress && item.roadAddress !== item.lotAddress
+              ? ` (지번: ${item.lotAddress})`
+              : "";
+            return `<div class="candidate-item">
+              <div class="candidate-item-head">
+                <div class="row-wrap" style="gap:5px;">
+                  ${srcBadge}${outBadge}
+                  <strong>${esc(item.placeName || addrLine)}</strong>
+                </div>
+                <span class="muted" style="font-size:11px; font-variant-numeric:tabular-nums;">${esc(item.latitude)}, ${esc(item.longitude)}</span>
+              </div>
+              <div class="candidate-item-meta">${esc(addrLine + subLot)}</div>
+              <div class="row-wrap" style="gap:6px;">
+                <button type="button" class="btn btn-sm btn-accent" data-cand-apply-coord="${idx}">좌표 적용</button>
+                ${item.address ? `<button type="button" class="btn btn-sm" data-cand-apply-both="${idx}">좌표 + 주소 적용</button>` : ""}
+              </div>
+            </div>`;
+          })
+          .join("");
+        listEl.querySelectorAll("button[data-cand-apply-coord]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const c = items[Number(btn.dataset.candApplyCoord)];
+            if (!c) return;
+            $("drLat").value = String(c.latitude);
+            $("drLng").value = String(c.longitude);
+            if (!$("drCoordMemo").value.trim()) {
+              $("drCoordMemo").value = `카카오 후보 적용 (${c.placeName || c.address})`;
+            }
+            updateDrawerDirtyUI();
+            showToast(`후보 좌표가 입력되었습니다 (${c.latitude}, ${c.longitude}).`, "info");
+          });
+        });
+        listEl.querySelectorAll("button[data-cand-apply-both]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const c = items[Number(btn.dataset.candApplyBoth)];
+            if (!c) return;
+            $("drLat").value = String(c.latitude);
+            $("drLng").value = String(c.longitude);
+            if (c.address) $("drAddress").value = c.address;
+            if (!$("drCoordMemo").value.trim()) {
+              $("drCoordMemo").value = `카카오 후보 적용 (${c.placeName || c.address})`;
+            }
+            updateDrawerDirtyUI();
+            showToast("후보 좌표와 주소가 입력되었습니다. [변경 전체 저장]으로 한 번에 저장하세요.", "info");
+          });
+        });
+        listEl.classList.remove("hidden");
+      } catch (err) {
+        statusEl.textContent = `후보 검색 오류: ${err.message}`;
+        statusEl.classList.remove("hidden");
+        listEl.classList.add("hidden");
+        showToast(err.message, "error");
+      }
+    });
+  }
+
+  $("drCandidateSearchBtn").addEventListener("click", searchDrawerCandidates);
+  $("drCandidateQuery").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      searchDrawerCandidates();
+    }
+  });
+
   async function openStoreDrawer(storeId, listIds, { scrollRow = false } = {}) {
     if (Array.isArray(listIds)) state.currentListIds = listIds;
     try {
@@ -2456,6 +2678,7 @@
       state.activeStoreId = data.store.id;
       $("drAddressChangedAlert").classList.add("hidden");
       $("drManualCoordKeepAlert").classList.add("hidden");
+      resetDrawerCandidateSearch(data.store);
       fillDrawer(data.store);
       $("drawerOverlay").classList.remove("hidden");
       updateDrawerDirtyUI();
@@ -2607,12 +2830,12 @@
           showToast("변경된 내용이 없습니다.", "info");
           return;
         }
-        if (basicDirty) {
-          const r = await saveDrawerBasicInfo();
-          if (!r.ok) return;
-        }
-        if (coordDirty) {
-          $("drCoordForm").requestSubmit();
+        if (basicDirty && coordDirty) {
+          await saveDrawerAll();
+        } else if (basicDirty) {
+          await saveDrawerBasicInfo();
+        } else {
+          await saveDrawerCoord();
         }
       })();
       return;
@@ -2652,7 +2875,7 @@
   // "34.9506, 127.4872" 형태 좌표 붙여넣기 자동 분리
   bindCoordPaste($("drLat"), $("drLng"), updateDrawerDirtyUI);
 
-  async function saveDrawerBasicInfo({ silentSuccess = false } = {}) {
+  async function saveDrawerBasicInfo({ silentSuccess = false, skipReload = false } = {}) {
     if (!state.currentStore) return { ok: false };
     const name = $("drName").value.trim();
     if (!name) {
@@ -2696,9 +2919,8 @@
         const addressChangedWithManualCoord =
           addressChanged && Boolean(res.store.isManualCoord);
 
-        $("drManualCoordKeepAlert").classList.toggle("hidden", !addressChangedWithManualCoord);
-
         if (!silentSuccess) {
+          $("drManualCoordKeepAlert").classList.toggle("hidden", !addressChangedWithManualCoord);
           if (addressChangedAndCleared) {
             $("drAddressChangedAlert").classList.remove("hidden");
             showToast(
@@ -2722,9 +2944,10 @@
           }
         }
 
-        refreshStatus();
-        if (state.activeTab === "stores") loadStores();
-        if (state.activeTab === "failures") loadFailures();
+        if (!skipReload) {
+          refreshStatus();
+          await reloadActiveStoreList();
+        }
         result = { ok: true, store: res.store };
       } catch (err) {
         showToast(err.message, "error");
@@ -2733,6 +2956,95 @@
     });
     return result;
   }
+
+  async function saveDrawerCoord({
+    silentSuccess = false,
+    skipReload = false,
+    skipAutoNext = false,
+    preValidatedCoords = null,
+  } = {}) {
+    if (!state.currentStore) return { ok: false };
+    const coordCheck = preValidatedCoords || validateManualCoords($("drLat").value, $("drLng").value, { allowEmpty: false });
+    if (!coordCheck.ok) return { ok: false };
+    const basicDirty = isDrawerBasicDirty();
+    const prevId = state.currentStore.id;
+    const prevIdx = state.currentListIds.indexOf(prevId);
+    let result = { ok: false };
+
+    await withBusy($("drSaveCoordBtn"), "저장 중...", async () => {
+      try {
+        const res = await api(`/api/stores/${encodeURIComponent(state.currentStore.id)}/coordinates`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            latitude: coordCheck.lat,
+            longitude: coordCheck.lng,
+            memo: $("drCoordMemo").value.trim(),
+          }),
+        });
+        $("drAddressChangedAlert").classList.add("hidden");
+        $("drManualCoordKeepAlert").classList.add("hidden");
+        fillDrawer(res.store, { preserveBasic: basicDirty });
+        if (!silentSuccess) {
+          showToast(
+            basicDirty
+              ? "수동 좌표가 저장되었습니다. 수정 중인 기본 정보는 유지되었습니다."
+              : "수동 좌표가 저장되었습니다.",
+            "success"
+          );
+        }
+        let reloadedIds = null;
+        if (!skipReload) {
+          refreshStatus();
+          reloadedIds = await reloadActiveStoreList();
+        }
+        if (!skipAutoNext) {
+          maybeAutoAdvanceDrawer({ prevId, prevIdx, reloadedIds });
+        }
+        result = { ok: true, store: res.store };
+      } catch (err) {
+        showToast(err.message, "error");
+        result = { ok: false };
+      }
+    });
+    return result;
+  }
+
+  async function saveDrawerAll() {
+    if (!state.currentStore) return;
+    const name = $("drName").value.trim();
+    if (!name) {
+      showToast("상호명은 필수입니다.", "warn");
+      $("drName").focus();
+      return;
+    }
+    if (!validateCardSelection($("drGj").checked, $("drNh").checked)) return;
+    const coordCheck = validateManualCoords($("drLat").value, $("drLng").value, { allowEmpty: false });
+    if (!coordCheck.ok) return;
+
+    const prevId = state.currentStore.id;
+    const prevIdx = state.currentListIds.indexOf(prevId);
+    await withBusy($("drSaveAllBtn"), "전체 저장 중...", async () => {
+      const basicRes = await saveDrawerBasicInfo({ silentSuccess: true, skipReload: true });
+      if (!basicRes.ok) return;
+      const coordRes = await saveDrawerCoord({
+        silentSuccess: true,
+        skipReload: true,
+        skipAutoNext: true,
+        preValidatedCoords: coordCheck,
+      });
+      refreshStatus();
+      const reloadedIds = await reloadActiveStoreList();
+      if (!coordRes.ok) {
+        showToast("기본 정보는 저장되었으나 수동 좌표 저장에 실패했습니다.", "warn");
+        return;
+      }
+      showToast("기본 정보와 수동 좌표가 모두 저장되었습니다.", "success");
+      maybeAutoAdvanceDrawer({ prevId, prevIdx, reloadedIds });
+    });
+  }
+
+  $("drSaveAllBtn").addEventListener("click", saveDrawerAll);
 
   $("drEditForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2768,6 +3080,7 @@
       if (!ok) return;
     }
     const sid = state.currentStore.id;
+    const prevIdx = state.currentListIds.indexOf(sid);
     const basicDirty = isDrawerBasicDirty();
     const coordDirty = isDrawerCoordDirty();
     await withBusy($("drDeleteRestoreBtn"), isDelete ? "삭제 중..." : "복구 중...", async () => {
@@ -2778,42 +3091,17 @@
         fillDrawer(res.store, { preserveBasic: basicDirty, preserveCoord: coordDirty });
         showToast(res.store.status === "active" ? "사용처가 복구되었습니다." : "사용처가 삭제 처리되었습니다.", "success");
         refreshStatus();
-        if (state.activeTab === "stores") loadStores();
+        const reloadedIds = await reloadActiveStoreList();
+        if (isDelete && state.activeTab === "failures" && !basicDirty && !coordDirty) {
+          maybeAutoAdvanceDrawer({ prevId: sid, prevIdx, reloadedIds });
+        }
       } catch (err) { showToast(err.message, "error"); }
     });
   });
 
   $("drCoordForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!state.currentStore) return;
-    const coordCheck = validateManualCoords($("drLat").value, $("drLng").value, { allowEmpty: false });
-    if (!coordCheck.ok) return;
-    const basicDirty = isDrawerBasicDirty();
-    await withBusy($("drSaveCoordBtn"), "저장 중...", async () => {
-      try {
-        const res = await api(`/api/stores/${encodeURIComponent(state.currentStore.id)}/coordinates`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            latitude: coordCheck.lat,
-            longitude: coordCheck.lng,
-            memo: $("drCoordMemo").value.trim(),
-          }),
-        });
-        $("drManualCoordKeepAlert").classList.add("hidden");
-        fillDrawer(res.store, { preserveBasic: basicDirty });
-        showToast(
-          basicDirty
-            ? "수동 좌표가 저장되었습니다. 수정 중인 기본 정보는 유지되었습니다."
-            : "수동 좌표가 저장되었습니다.",
-          "success"
-        );
-        refreshStatus();
-        if (state.activeTab === "stores") loadStores();
-        if (state.activeTab === "failures") loadFailures();
-        maybeAutoAdvanceDrawer();
-      } catch (err) { showToast(err.message, "error"); }
-    });
+    await saveDrawerCoord();
   });
 
   $("drClearCoordBtn").addEventListener("click", async () => {
@@ -2862,10 +3150,12 @@
         okVariant: "btn-primary",
       });
       if (!saveFirst) return;
-      const saved = await saveDrawerBasicInfo({ silentSuccess: true });
+      const saved = await saveDrawerBasicInfo({ silentSuccess: true, skipReload: true });
       if (!saved.ok) return;
     }
     const basicDirty = isDrawerBasicDirty();
+    const prevId = state.currentStore.id;
+    const prevIdx = state.currentListIds.indexOf(prevId);
     await withBusy(triggerBtn, "지오코딩 중...", async () => {
       try {
         const res = await api(`/api/stores/${encodeURIComponent(state.currentStore.id)}/regeocode`, { method: "POST" });
@@ -2875,10 +3165,9 @@
           res.geocoded ? "success" : "warn"
         );
         refreshStatus();
-        if (state.activeTab === "stores") loadStores();
-        if (state.activeTab === "failures") loadFailures();
+        const reloadedIds = await reloadActiveStoreList();
         if (res.geocoded) {
-          maybeAutoAdvanceDrawer();
+          maybeAutoAdvanceDrawer({ prevId, prevIdx, reloadedIds });
         }
       } catch (err) { showToast(err.message, "error"); }
     });
@@ -2957,25 +3246,33 @@
       });
 
       if (!data.items.length) {
-        state.currentListIds = [];
+        if (state.activeTab === "failures") {
+          state.currentListIds = [];
+          updateDrawerNav();
+        }
         tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;">지오코딩 실패 항목이 없습니다.</td></tr>`;
         updateFailureSelectionUI();
-        return;
+        return [];
       }
       const listIds = data.items.map((f) => f.storeId);
+      if (state.activeTab === "failures" && !$("drawerOverlay").classList.contains("hidden")) {
+        state.currentListIds = listIds;
+        updateDrawerNav();
+      }
       tbody.innerHTML = data.items
         .map((f) => {
           const allQueries = (f.attemptedQueries || []).join(" / ");
           const displayQueries = (f.attemptedQueries || []).slice(0, 2).join(" / ");
           const extraQueryCount = Math.max(0, (f.attemptedQueries || []).length - 2);
           const querySummary = extraQueryCount > 0 ? `${displayQueries} (+${extraQueryCount})` : displayQueries;
+          const lockIcon = f.isManualLocked ? " 🔒" : "";
           const reasonDetailHtml = f.reasonDetail
             ? `<div class="muted cell-ellipsis" style="font-size:11px; max-width:220px;" title="${esc(f.reasonDetail)}">${esc(f.reasonDetail)}</div>`
             : "";
-          return `<tr class="clickable" data-store-id="${esc(f.storeId)}">
+          return `<tr class="clickable" data-store-id="${esc(f.storeId)}" data-locked="${f.isManualLocked ? "1" : "0"}">
             <td onclick="event.stopPropagation()"><input type="checkbox" class="fl-chk" value="${esc(f.storeId)}"></td>
             <td>${esc(f.sigungu)}</td>
-            <td><strong>${esc(f.name)}</strong></td>
+            <td><strong>${esc(f.name)}</strong>${lockIcon}</td>
             <td class="cell-ellipsis" title="${esc(f.address)}">${esc(f.address)}</td>
             <td><span class="badge badge-danger" title="${esc(f.reasonDetail || f.reasonLabel)}">${esc(f.reasonLabel)}</span>${reasonDetailHtml}</td>
             <td class="muted cell-ellipsis" title="${esc(allQueries || "-")}">${esc(querySummary || "-")}</td>
@@ -2988,10 +3285,12 @@
       bindShiftRangeSelect(tbody, ".fl-chk", updateFailureSelectionUI);
       updateFailureSelectionUI();
       syncActiveRowHighlight();
+      return listIds;
     } catch (e) {
       tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;">실패 목록 조회 오류: ${esc(e.message)}</td></tr>`;
       showToast(`지오코딩 실패 조회 오류: ${e.message}`, "error");
       updateFailureSelectionUI();
+      return null;
     }
   }
 
@@ -3073,19 +3372,31 @@
   });
 
   $("batchDeleteFailuresBtn").addEventListener("click", async () => {
-    const ids = Array.from(document.querySelectorAll(".fl-chk:checked")).map((c) => c.value);
+    const checkedEls = Array.from(document.querySelectorAll(".fl-chk:checked"));
+    const ids = checkedEls.map((c) => c.value);
     if (!ids.length) {
       showToast("삭제할 매장을 먼저 선택하세요.", "warn");
       return;
     }
+    const lockedCount = checkedEls.filter((c) => c.closest("tr")?.dataset.locked === "1").length;
+    const summaryItems = [
+      { label: "일괄 삭제 대상", value: `${ids.length.toLocaleString()}곳`, tone: "danger" },
+    ];
+    if (lockedCount > 0) {
+      summaryItems.push({
+        label: "수동편집 보호(🔒) 포함",
+        value: `${lockedCount.toLocaleString()}건`,
+        tone: "warn",
+      });
+    }
     const ok = await openConfirmModal({
       title: "지오코딩 실패 매장 일괄 삭제 확인",
       message: `선택한 ${ids.length.toLocaleString()}개 매장을 삭제(Deleted) 상태로 변경합니다.\n삭제된 매장은 다음 번들 배포 시 앱에서 제외되며, 필요 시 [사용처 관리 > 삭제] 필터에서 복구할 수 있습니다.`,
-      alertText: "폐업·관외·오타 매장을 일괄 정리할 때 사용하세요.",
+      alertText: lockedCount > 0
+        ? `수동편집 보호(🔒) 매장 ${lockedCount}건이 포함되어 있습니다. 일괄 삭제 시 해당 매장도 삭제 상태로 변경됩니다.`
+        : "폐업·관외·오타 매장을 일괄 정리할 때 사용하세요.",
       alertVariant: "alert-error",
-      summaryItems: [
-        { label: "일괄 삭제 대상", value: `${ids.length.toLocaleString()}곳`, tone: "danger" },
-      ],
+      summaryItems,
       okText: `${ids.length}건 일괄 삭제`,
       okVariant: "btn-danger",
     });

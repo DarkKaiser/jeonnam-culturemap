@@ -1232,6 +1232,7 @@ class CultureStoreDB:
             rows = conn.execute(
                 f"""
                 SELECT s.id, s.sigungu, s.name, s.category, s.address,
+                       s.is_manual_locked,
                        s.geocode_fail_reason_code, s.geocode_fail_reason_detail,
                        s.last_updated_at,
                        (SELECT gf.attempted_queries FROM geocode_failures gf
@@ -1260,6 +1261,7 @@ class CultureStoreDB:
                     "category": r["category"],
                     "categoryName": cat.display_name if cat else r["category"],
                     "address": r["address"],
+                    "isManualLocked": bool(r["is_manual_locked"]),
                     "reasonCode": rc,
                     "reasonLabel": FAIL_REASON_LABELS.get(rc, "대기 중" if rc == "pending" else rc),
                     "reasonDetail": r["geocode_fail_reason_detail"] or "",

@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import Optional
 
 from pipeline.builder import build_atomic_bundle, compute_sha256, load_existing_manifest
-from pipeline.geocoder import BaseGeocoderClient, GeocodeCache, StoreGeocoder
+from pipeline.geocoder import (
+    BaseGeocoderClient,
+    GeocodeCache,
+    KakaoGeocoderClient,
+    NoOpGeocoderClient,
+    StoreGeocoder,
+)
 from pipeline.normalizer import NormalizedStore
 
 
@@ -112,3 +118,80 @@ def test_atomic_bundle_and_policy_info(tmp_path: Path):
     assert len(items) == 1
     assert items[0]["cardTypes"] == ["GWANGJU_BANK", "NH_CARD"]
     assert "businessNo" not in items[0]
+
+
+def test_kakao_search_candidates_ranking_and_noop():
+    class _FakeResp:
+        def __init__(self, payload: dict, status_code: int = 200) -> None:
+            self._payload = payload
+            self.status_code = status_code
+
+        def json(self) -> dict:
+            return self._payload
+
+    class _FakeSession:
+        def get(self, url: str, *, params: dict, headers: dict, timeout: float):
+            if "keyword.json" in url:
+                return _FakeResp(
+                    {
+                        "documents": [
+                            {
+                                "place_name": "서울 중앙서점",
+                                "road_address_name": "서울 중구 세종대로 1",
+                                "address_name": "서울 중구 태평로1가 1",
+                                "y": "37.5665",
+                                "x": "126.9780",
+                                "category_name": "서점",
+                            },
+                            {
+                                "place_name": "순천 중앙서점",
+                                "road_address_name": "전남 순천시 중앙로 10",
+                                "address_name": "전남 순천시 장천동 10",
+                                "y": "34.9506",
+                                "x": "127.4872",
+                                "category_name": "서점",
+                            },
+                        ]
+                    }
+                )
+            return _FakeResp(
+                {
+                    "documents": [
+                        {
+                            "address_type": "REGION",
+                            "address_name": "전남 순천시",
+                            "y": "34.9500",
+                            "x": "127.4870",
+                        },
+                        {
+                            "address_type": "ROAD_ADDR",
+                            "address_name": "전남 순천시 중앙로 10",
+                            "road_address": {
+                                "address_name": "전남 순천시 중앙로 10",
+                                "building_name": "중앙빌딩",
+                            },
+                            "address": {"address_name": "전남 순천시 장천동 10"},
+                            "y": "34.9507",
+                            "x": "127.4873",
+                        },
+                    ]
+                }
+            )
+
+    client = KakaoGeocoderClient("dummy-key", delay_seconds=0.0, session=_FakeSession())  # type: ignore[arg-type]
+    geocoder = StoreGeocoder(client=client)
+    res = geocoder.search_candidates("중앙서점", sigungu="순천시", limit=5)
+    assert res["available"] is True
+    assert res["transientError"] is False
+    # 순천시 + 전남 범위 내 후보가 서울 후보보다 상단에 정렬되고 REGION은 제외되어야 함
+    assert len(res["items"]) == 3
+    assert res["items"][0]["placeName"] == "순천 중앙서점"
+    assert res["items"][0]["inJeonnam"] is True
+    assert res["items"][1]["source"] == "address"
+    assert res["items"][2]["placeName"] == "서울 중앙서점"
+    assert res["items"][2]["inJeonnam"] is False
+
+    # NoOpGeocoderClient는 available=False 반환
+    noop_res = StoreGeocoder(NoOpGeocoderClient()).search_candidates("순천 중앙서점")
+    assert noop_res["available"] is False
+    assert noop_res["items"] == []

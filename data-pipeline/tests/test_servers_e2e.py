@@ -220,6 +220,23 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert fl_xlsx_res.status_code == 200
         assert len(fl_xlsx_res.content) > 1000
 
+        # 지오코딩 실패 목록에 isManualLocked 포함 여부 및 후보 검색 API 검증
+        fl_list_res = sess.get(f"{admin_url}/api/geocode-failures", timeout=5)
+        assert fl_list_res.status_code == 200
+        fl_items = fl_list_res.json()["items"]
+        assert len(fl_items) == 1
+        assert fl_items[0]["storeId"] == store_id
+        assert fl_items[0]["isManualLocked"] is True
+
+        assert sess.get(f"{admin_url}/api/geocode/candidates?q=", timeout=5).status_code == 400
+        cand_res = sess.get(
+            f"{admin_url}/api/geocode/candidates?q=순천 중앙서점&sigungu=순천시",
+            timeout=5,
+        )
+        assert cand_res.status_code == 200
+        assert cand_res.json()["available"] is False
+        assert cand_res.json()["items"] == []
+
         # 10. 다중 시트 엑셀 미리보기에서 시트 변경 시 headerRowIndex/columnMapping=None 자동 재탐지 복구 검증
         import io
         import openpyxl

@@ -798,6 +798,26 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 )
             return
 
+        if path == "/api/geocode/candidates":
+            if not self._require_auth():
+                return
+            q = (qs.get("q", [""])[0] or "").strip()
+            sigungu = (qs.get("sigungu", [""])[0] or "").strip()
+            try:
+                limit = max(1, min(10, int(qs.get("limit", ["5"])[0] or 5)))
+            except ValueError:
+                limit = 5
+            try:
+                res = self.server.geocoder.search_candidates(q, sigungu=sigungu, limit=limit)
+            except ValueError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_query", "message": str(exc)},
+                )
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
         if path == "/api/geocode-failures":
             if not self._require_auth():
                 return
