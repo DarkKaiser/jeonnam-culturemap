@@ -26,25 +26,25 @@
   </header>
 
   <section class="kpi-strip">
-    <div class="kpi-card">
+    <div class="kpi-card kpi-clickable" id="kpiCardActive" role="button" tabindex="0" title="클릭하여 등록 사용처 목록 보기">
       <div class="kpi-label">등록 사용처</div>
       <div class="kpi-value" id="kpiActive">-</div>
       <div class="kpi-sub" id="kpiCardsSub">광주 - · 농협 - · 공통 -</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card kpi-clickable" id="kpiCardGeo" role="button" tabindex="0" title="클릭하여 지오코딩 실패 목록 보기">
       <div class="kpi-label">지오코딩 성공률</div>
       <div class="kpi-value" id="kpiGeoRate">-</div>
       <div class="kpi-sub" id="kpiGeoSub">성공 - · 실패 - · 수동 -</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card kpi-clickable" id="kpiCardVersion" role="button" tabindex="0" title="클릭하여 업로드·배포 이력 보기">
       <div class="kpi-label">현재 앱 배포 버전</div>
       <div class="kpi-value" id="kpiVersion" style="font-size:16px;">미배포</div>
       <div class="kpi-sub" id="kpiPublishedAt">-</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card kpi-clickable" id="kpiCardProtected" role="button" tabindex="0" title="클릭하여 수동편집 보호 매장 보기">
       <div class="kpi-label">수동편집 보호 / 삭제</div>
       <div class="kpi-value" id="kpiProtected">-</div>
-      <div class="kpi-sub" id="kpiDeletedSub">삭제 매장 -곳</div>
+      <div class="kpi-sub"><button type="button" id="kpiDeletedSub" class="kpi-sub-link" title="클릭하여 삭제 매장 목록 보기">삭제 매장 -곳</button></div>
     </div>
   </section>
 
@@ -56,6 +56,11 @@
     <div class="progress-track">
       <div id="jobProgressFill" class="progress-fill" style="width:0%;"></div>
     </div>
+  </section>
+
+  <section id="jobResultBanner" class="job-result-banner alert alert-info hidden">
+    <span id="jobResultText"></span>
+    <button type="button" id="closeJobResultBtn" class="btn btn-sm">닫기</button>
   </section>
 
   <nav class="tabs" id="mainTabs">
@@ -105,14 +110,21 @@
               <option value="">자동 판별 (주소 기준)</option>
             </select>
           </label>
-          <label class="field hidden" id="upSelectedSigunguWrap">
-            <span>동기화 대상 시·군 선택</span>
-            <select id="upSelectedSigungu"></select>
-          </label>
           <label class="field">
             <span>출처 메모 (선택)</span>
             <input type="text" id="upSourceNote" placeholder="예: 2026 상반기 순천시청 공지">
           </label>
+        </div>
+
+        <div class="field hidden" id="upSelectedSigunguWrap" style="margin-bottom:14px;">
+          <div class="row-wrap" style="justify-content:space-between;">
+            <span>동기화 대상 시·군 선택 (복수 선택 가능 · <strong id="upSelectedSigunguCount">0개</strong> 선택됨)</span>
+            <div class="row-wrap">
+              <button type="button" id="upSelectAllSigunguBtn" class="btn btn-sm">전체 선택</button>
+              <button type="button" id="upClearSigunguBtn" class="btn btn-sm">선택 해제</button>
+            </div>
+          </div>
+          <div id="upSelectedSigunguGrid" class="sigungu-multi-grid"></div>
         </div>
 
         <div class="row-wrap" style="margin-bottom:14px;">
@@ -137,6 +149,10 @@
             <button id="recalcPreviewBtn" class="btn">매핑/옵션 재계산</button>
             <button id="cancelPreviewBtn" class="btn">취소</button>
           </div>
+        </div>
+
+        <div id="previewStaleAlert" class="alert alert-warn hidden" style="margin-bottom:14px;">
+          업로드 옵션 또는 시트·컬럼 매핑이 변경되었습니다. <strong>[매핑/옵션 재계산]</strong>을 실행한 뒤 DB에 반영해 주세요.
         </div>
 
         <div class="grid-3" style="margin-bottom:14px;">
@@ -198,16 +214,23 @@
                 <th>구분</th>
                 <th>파일/작업명</th>
                 <th>카드사 / 모드</th>
-                <th>신규</th>
-                <th>수정</th>
-                <th>카드병합</th>
-                <th>삭제</th>
+                <th class="num">신규</th>
+                <th class="num">수정</th>
+                <th class="num">카드병합</th>
+                <th class="num">삭제</th>
                 <th>완료 시각</th>
                 <th>상세</th>
               </tr>
             </thead>
             <tbody id="runsTableBody"></tbody>
           </table>
+        </div>
+        <div class="pagination">
+          <div class="row-wrap">
+            <button id="runsPrevBtn" class="btn btn-sm">이전</button>
+            <span id="runsPageInfo" class="muted">1 / 1</span>
+            <button id="runsNextBtn" class="btn btn-sm">다음</button>
+          </div>
         </div>
         <div id="runChangesBox" class="hidden" style="margin-top:16px;">
           <div class="card-header">
@@ -267,6 +290,11 @@
             <option value="manual">수동 지정 좌표</option>
             <option value="failed">위치 미확인(실패)</option>
           </select>
+          <select id="stManualLocked">
+            <option value="">수동보호 전체</option>
+            <option value="1">수동편집 보호만</option>
+            <option value="0">일반 매장만</option>
+          </select>
         </div>
         <div class="row-wrap" style="margin-bottom:12px;">
           <button id="stSearchBtn" class="btn btn-primary btn-sm">검색</button>
@@ -311,10 +339,11 @@
         <div class="card-header">
           <h2 class="card-title">지오코딩 실패 추적</h2>
           <div class="row-wrap">
-            <button id="batchRegeocodeBtn" class="btn btn-primary">선택 항목 일괄 재시도 (최대 50건)</button>
+            <button id="batchRegeocodeBtn" class="btn btn-primary" disabled>선택 항목 일괄 재시도 (0건)</button>
             <button id="refreshFailuresBtn" class="btn">새로고침</button>
           </div>
         </div>
+        <div id="flSelectionNotice" class="alert alert-warn hidden" style="margin-bottom:12px;"></div>
         <div class="row-wrap" id="failureReasonChips" style="margin-bottom:12px;"></div>
         <div class="grid-3" style="margin-bottom:12px;">
           <input type="text" id="flQuery" placeholder="상호명·주소 검색">
@@ -436,9 +465,17 @@
     <aside class="drawer">
       <div class="card-header" style="margin-bottom:0;">
         <h3 class="card-title" id="drTitle">사용처 상세</h3>
-        <button id="drCloseBtn" class="btn btn-sm">닫기</button>
+        <div class="row-wrap drawer-nav">
+          <button type="button" id="drPrevBtn" class="btn btn-sm" title="이전 매장">◀ 이전</button>
+          <span id="drNavPos" class="muted"></span>
+          <button type="button" id="drNextBtn" class="btn btn-sm" title="다음 매장">다음 ▶</button>
+          <button type="button" id="drCloseBtn" class="btn btn-sm" title="닫기 (Esc)">닫기</button>
+        </div>
       </div>
-      <div class="muted" id="drSubMeta"></div>
+      <div class="row-wrap" style="justify-content:space-between;">
+        <div class="muted" id="drSubMeta"></div>
+        <button type="button" id="drCopyIdBtn" class="btn btn-sm">ID 복사</button>
+      </div>
 
       <form id="drEditForm" class="stack-sm">
         <label class="field"><span>상호명</span><input type="text" id="drName" required></label>
@@ -447,7 +484,13 @@
           <label class="field"><span>대표 업종</span><select id="drCategory"></select></label>
         </div>
         <label class="field"><span>원본 업종명</span><input type="text" id="drRawCategory"></label>
-        <label class="field"><span>소재지 (주소)</span><input type="text" id="drAddress"></label>
+        <label class="field">
+          <span class="field-label-row">
+            <span>소재지 (주소)</span>
+            <button type="button" id="drCopyAddrBtn" class="btn btn-sm">주소 복사</button>
+          </span>
+          <input type="text" id="drAddress">
+        </label>
         <div class="grid-2">
           <label class="field"><span>전화번호</span><input type="text" id="drPhone"></label>
           <label class="field"><span>사업자등록번호</span><input type="text" id="drBizNo"></label>
@@ -458,7 +501,7 @@
           <label class="checkbox-row"><input type="checkbox" id="drLocked"><span>수동편집 보호</span></label>
         </div>
         <div class="row-wrap">
-          <button type="submit" class="btn btn-primary btn-sm">기본 정보 저장</button>
+          <button type="submit" id="drSaveBasicBtn" class="btn btn-primary btn-sm">기본 정보 저장</button>
           <button type="button" id="drDeleteRestoreBtn" class="btn btn-danger btn-sm">삭제</button>
         </div>
       </form>
@@ -469,8 +512,8 @@
         <strong>위치 / 좌표 보정</strong>
         <div class="muted" id="drGeoInfo"></div>
         <div class="grid-2">
-          <label class="field"><span>위도 (Latitude)</span><input type="number" step="0.0000001" id="drLat"></label>
-          <label class="field"><span>경도 (Longitude)</span><input type="number" step="0.0000001" id="drLng"></label>
+          <label class="field"><span>위도 (Latitude)</span><input type="number" step="0.0000001" id="drLat" placeholder="34.9506 (위도, 경도 붙여넣기 지원)"></label>
+          <label class="field"><span>경도 (Longitude)</span><input type="number" step="0.0000001" id="drLng" placeholder="127.4872"></label>
         </div>
         <label class="field"><span>좌표 보정 메모</span><input type="text" id="drCoordMemo" placeholder="예: 카카오맵 확인 보정"></label>
         <div class="row-wrap">
