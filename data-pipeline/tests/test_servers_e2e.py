@@ -200,9 +200,13 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert last_result["failedItems"][0]["storeId"] == store_id
         assert last_result["failedItems"][0]["name"] == "순천 중앙서점"
 
-        # 9. 매장 상세의 attemptedQueries 포함, 수동 좌표 미존재 시 해제 400 방어, 지오코딩 실패 전용 내보내기 검증
+        # 9. 매장 상세의 attemptedQueries·recentChanges 포함, 수동 좌표 미존재 시 해제 400 방어, 지오코딩 실패 전용 내보내기 검증
         detail_store = sess.get(f"{admin_url}/api/stores/{store_id}", timeout=5).json()["store"]
         assert isinstance(detail_store["attemptedQueries"], list)
+        assert isinstance(detail_store["recentChanges"], list)
+        assert len(detail_store["recentChanges"]) == 1
+        assert detail_store["recentChanges"][0]["changeType"] == "add"
+        assert detail_store["recentChanges"][0]["filename"] == "suncheon.csv"
         assert sess.delete(
             f"{admin_url}/api/stores/{store_id}/coordinates",
             headers={"X-CSRF-Token": csrf},
@@ -215,6 +219,72 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         fl_xlsx_res = sess.get(f"{admin_url}/api/geocode-failures/export?format=xlsx", timeout=5)
         assert fl_xlsx_res.status_code == 200
         assert len(fl_xlsx_res.content) > 1000
+
+        # 10. 다중 시트 엑셀 미리보기에서 시트 변경 시 headerRowIndex/columnMapping=None 자동 재탐지 복구 검증
+        import io
+        import openpyxl
+
+        wb = openpyxl.Workbook()
+        ws1 = wb.active
+        ws1.title = "안내"
+        ws1.append(["안내문"])
+        ws1.append(["2번 시트를 확인하세요"])
+        ws2 = wb.create_sheet("가맹점목록")
+        ws2.append(["전남청년 문화복지카드 가맹점 안내"])
+        ws2.append(["시군", "가맹점명", "업종", "소재지"])
+        ws2.append(["여수시", "여수 바다서점", "서점", "전남 여수시 중앙로 20"])
+        xlsx_buf = io.BytesIO()
+        wb.save(xlsx_buf)
+        wb.close()
+
+        mp_res = sess.post(
+            f"{admin_url}/api/uploads/preview",
+            headers={"X-CSRF-Token": csrf},
+            files={"file": ("multi.xlsx", xlsx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            data={"cardScope": "GWANGJU_BANK", "mergeMode": "upsert"},
+            timeout=5,
+        )
+        assert mp_res.status_code == 200
+        mp_token = mp_res.json()["previewToken"]
+        assert mp_res.json()["selectedSheet"] == "안내"
+
+        # 1번 시트에서 오버라이드를 한 번 걸어둔 뒤
+        ov_res = sess.post(
+            f"{admin_url}/api/uploads/preview",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "previewToken": mp_token,
+                "sheetName": "안내",
+                "headerRowIndex": 0,
+                "columnMapping": {"name": 0, "address": None},
+                "cardScope": "GWANGJU_BANK",
+                "mergeMode": "upsert",
+            },
+            timeout=5,
+        )
+        assert ov_res.status_code == 200
+
+        # 2번 시트로 전환하면서 None 전달 시 자동 헤더 탐지(1행) 및 컬럼 매핑 복구
+        sw_res = sess.post(
+            f"{admin_url}/api/uploads/preview",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "previewToken": mp_token,
+                "sheetName": "가맹점목록",
+                "headerRowIndex": None,
+                "columnMapping": None,
+                "cardScope": "GWANGJU_BANK",
+                "mergeMode": "upsert",
+            },
+            timeout=5,
+        )
+        assert sw_res.status_code == 200
+        sw_json = sw_res.json()
+        assert sw_json["selectedSheet"] == "가맹점목록"
+        assert sw_json["headerRowIndex"] == 1
+        assert sw_json["columnMapping"]["name"] == 1
+        assert sw_json["columnMapping"]["address"] == 3
+        assert sw_json["plan"]["addedCount"] == 1
     finally:
         admin_srv.shutdown()
         admin_srv.server_close()

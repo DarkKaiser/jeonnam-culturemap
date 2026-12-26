@@ -206,8 +206,9 @@
         <div class="card-header">
           <h2 class="card-title">업로드 미리보기 (Dry-Run) — <span id="prevFilename"></span></h2>
           <div class="row-wrap">
-            <button id="recalcPreviewBtn" class="btn">매핑/옵션 재계산</button>
-            <button id="cancelPreviewBtn" class="btn">취소</button>
+            <button type="button" id="resetMappingBtn" class="btn" title="현재 시트의 헤더 행과 컬럼 매핑을 자동 탐지 결과로 되돌립니다.">자동 매핑 초기화</button>
+            <button type="button" id="recalcPreviewBtn" class="btn">매핑/옵션 재계산</button>
+            <button type="button" id="cancelPreviewBtn" class="btn">취소</button>
           </div>
         </div>
 
@@ -467,6 +468,7 @@
           <h2 class="card-title">지오코딩 실패 추적</h2>
           <div class="row-wrap">
             <button id="batchRegeocodeBtn" class="btn btn-primary" disabled>선택 항목 일괄 재시도 (0건)</button>
+            <button id="batchDeleteFailuresBtn" class="btn btn-danger" disabled title="선택한 실패 매장을 일괄 삭제 처리합니다.">선택 일괄 삭제 (0건)</button>
             <button id="flExportCsvBtn" class="btn">CSV 다운로드</button>
             <button id="flExportXlsxBtn" class="btn">Excel(.xlsx) 다운로드</button>
             <button id="refreshFailuresBtn" class="btn">새로고침</button>
@@ -650,6 +652,11 @@
         <div class="muted" id="drSubMeta"></div>
         <button type="button" id="drCopyIdBtn" class="btn btn-sm">ID 복사</button>
       </div>
+      <div class="drawer-shortcuts-hint">
+        <span><kbd>Ctrl+S</kbd> 저장</span>
+        <span><kbd>Alt+←/→</kbd> 이전/다음 매장</span>
+        <span><kbd>Esc</kbd> 닫기</span>
+      </div>
 
       <form id="drEditForm" class="stack-sm">
         <label class="field"><span>상호명</span><input type="text" id="drName" required></label>
@@ -676,6 +683,7 @@
         </div>
         <div class="row-wrap">
           <button type="submit" id="drSaveBasicBtn" class="btn btn-primary btn-sm">기본 정보 저장</button>
+          <button type="button" id="drResetBasicBtn" class="btn btn-sm" disabled title="수정 중인 기본 정보를 저장 전 상태로 되돌립니다.">변경 되돌리기</button>
           <button type="button" id="drDeleteRestoreBtn" class="btn btn-danger btn-sm">삭제</button>
         </div>
       </form>
@@ -711,12 +719,28 @@
         <label class="field"><span>좌표 보정 메모</span><input type="text" id="drCoordMemo" placeholder="예: 카카오맵 확인 보정"></label>
         <div class="row-wrap">
           <button type="submit" id="drSaveCoordBtn" class="btn btn-accent btn-sm">수동 좌표 저장</button>
+          <button type="button" id="drResetCoordBtn" class="btn btn-sm" disabled title="입력 중인 좌표를 저장 전 상태로 되돌립니다.">좌표 되돌리기</button>
           <button type="button" id="drClearCoordBtn" class="btn btn-sm">수동 좌표 해제</button>
           <button type="button" id="drRegeocodeBtn" class="btn btn-sm">단건 재지오코딩</button>
           <a id="drKakaoMapLink" href="#" target="_blank" rel="noopener" class="btn btn-sm" style="text-decoration:none;">카카오맵 확인</a>
           <a id="drKakaoAddrLink" href="#" target="_blank" rel="noopener" class="btn btn-sm hidden" style="text-decoration:none;">카카오맵 주소 검색</a>
         </div>
       </form>
+
+      <hr style="border:none; border-top:1px solid var(--border); width:100%;">
+
+      <section id="drHistorySection" class="stack-sm">
+        <div class="row-wrap" style="justify-content:space-between;">
+          <div class="row-wrap">
+            <strong>최근 변동 이력</strong>
+            <span id="drHistoryCountBadge" class="badge badge-neutral">0건</span>
+          </div>
+          <button type="button" id="drHistoryToggleBtn" class="btn btn-sm" aria-expanded="false">이력 펼치기</button>
+        </div>
+        <div id="drHistoryWrap" class="hidden">
+          <div id="drHistoryList" class="drawer-history-list"></div>
+        </div>
+      </section>
     </aside>
   </div>
 

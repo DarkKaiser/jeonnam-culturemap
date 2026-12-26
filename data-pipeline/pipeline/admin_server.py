@@ -1253,10 +1253,15 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 staged.options = _extract_options(body)
                 if "sheetName" in body:
                     staged.sheet_name = body["sheetName"] or None
-                if "headerRowIndex" in body and body["headerRowIndex"] is not None:
-                    staged.header_row_override = int(body["headerRowIndex"])
-                if "columnMapping" in body and isinstance(body["columnMapping"], dict):
-                    staged.column_mapping_override = body["columnMapping"]
+                if "headerRowIndex" in body:
+                    staged.header_row_override = (
+                        None if body["headerRowIndex"] is None else int(body["headerRowIndex"])
+                    )
+                if "columnMapping" in body:
+                    if body["columnMapping"] is None:
+                        staged.column_mapping_override = None
+                    elif isinstance(body["columnMapping"], dict):
+                        staged.column_mapping_override = body["columnMapping"]
 
             parsed = parse_spreadsheet_bytes(
                 staged.filename,

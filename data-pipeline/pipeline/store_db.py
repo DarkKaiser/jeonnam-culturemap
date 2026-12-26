@@ -433,6 +433,18 @@ class CultureStoreDB:
                 """,
                 (store_id,),
             ).fetchone()
+            change_rows = conn.execute(
+                """
+                SELECT c.run_id, c.change_type, c.card_summary, c.detail,
+                       r.filename, r.finished_at, r.started_at
+                FROM import_run_changes c
+                LEFT JOIN import_runs r ON r.id = c.run_id
+                WHERE c.store_id = ?
+                ORDER BY c.id DESC
+                LIMIT 10
+                """,
+                (store_id,),
+            ).fetchall()
         mc = (float(mc_row["latitude"]), float(mc_row["longitude"]), mc_row["memo"]) if mc_row else None
         store = _row_to_store_dict(row, mc)
         attempted_queries: list[str] = []
@@ -444,6 +456,17 @@ class CultureStoreDB:
             except json.JSONDecodeError:
                 attempted_queries = []
         store["attemptedQueries"] = attempted_queries
+        store["recentChanges"] = [
+            {
+                "runId": int(cr["run_id"]),
+                "changeType": cr["change_type"],
+                "cardSummary": cr["card_summary"] or "",
+                "detail": cr["detail"] or "",
+                "filename": cr["filename"] or "",
+                "changedAt": cr["finished_at"] or cr["started_at"] or "",
+            }
+            for cr in change_rows
+        ]
         return store
 
     def get_all_active_normalized_stores(self) -> list[NormalizedStore]:
