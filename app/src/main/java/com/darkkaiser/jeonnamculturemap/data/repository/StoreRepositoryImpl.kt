@@ -2,7 +2,6 @@ package com.darkkaiser.jeonnamculturemap.data.repository
 
 import com.darkkaiser.jeonnamculturemap.data.local.dao.StoreDao
 import com.darkkaiser.jeonnamculturemap.data.local.dao.UserActivityDao
-import com.darkkaiser.jeonnamculturemap.data.local.entity.BookmarkEntity
 import com.darkkaiser.jeonnamculturemap.data.local.entity.RecentSearchEntity
 import com.darkkaiser.jeonnamculturemap.data.local.entity.StoreEntity
 import com.darkkaiser.jeonnamculturemap.data.local.entity.StoreNoteEntity
@@ -38,11 +37,11 @@ class StoreRepositoryImpl @Inject constructor(
 ) : StoreRepository {
 
     private fun prepareCategoryParams(categories: Set<StoreCategory>): Pair<Int, List<String>> {
-        return if (categories.isEmpty()) 0 to listOf("_NONE_") else 1 to categories.map { it.code }
+        return if (categories.isEmpty()) 0 to NONE_PLACEHOLDER else 1 to categories.map { it.code }
     }
 
     private fun prepareBookmarkIds(ids: List<String>): List<String> =
-        if (ids.isEmpty()) listOf("_NONE_") else ids
+        if (ids.isEmpty()) NONE_PLACEHOLDER else ids
 
     override fun observeStoresInBounds(
         bounds: GeoBounds,
@@ -52,23 +51,67 @@ class StoreRepositoryImpl @Inject constructor(
         cardIssuer: CardIssuerFilter,
         onlyBookmarked: Boolean,
     ): Flow<List<Store>> {
-        val normQuery = StoreEntity.normalizeSearchToken(query)
+        val escapedQuery = StoreEntity.escapeLikeToken(query)
         val (hasCat, catCodes) = prepareCategoryParams(categories)
+        if (!onlyBookmarked) {
+            return combine(
+                storeDao.observeStoresInBounds(
+                    minLat = bounds.minLat,
+                    maxLat = bounds.maxLat,
+                    minLng = bounds.minLng,
+                    maxLng = bounds.maxLng,
+                    normalizedQuery = escapedQuery,
+                    hasCategoryFilter = hasCat,
+                    categories = catCodes,
+                    sigungu = sigungu,
+                    cardIssuerCode = cardIssuer.code,
+                    onlyBookmarked = 0,
+                    bookmarkedIds = NONE_PLACEHOLDER,
+                ),
+                userActivityDao.observeBookmarkedIds(),
+            ) { entities, bookmarkIds ->
+                val bookmarkSet = bookmarkIds.toHashSet()
+                entities.map { it.toDomain(isBookmarked = it.id in bookmarkSet) }
+            }
+        }
         return userActivityDao.observeBookmarkedIds().flatMapLatest { bookmarkIds ->
-            val bookmarkSet = bookmarkIds.toHashSet()
-            storeDao.observeStoresInBounds(
-                minLat = bounds.minLat,
-                maxLat = bounds.maxLat,
-                minLng = bounds.minLng,
-                maxLng = bounds.maxLng,
-                normalizedQuery = normQuery,
-                hasCategoryFilter = hasCat,
-                categories = catCodes,
-                sigungu = sigungu,
-                cardIssuerCode = cardIssuer.code,
-                onlyBookmarked = if (onlyBookmarked) 1 else 0,
-                bookmarkedIds = prepareBookmarkIds(bookmarkIds),
-            ).map { list -> list.map { it.toDomain(isBookmarked = it.id in bookmarkSet) } }
+            if (bookmarkIds.isEmpty()) {
+                flowOf(emptyList())
+            } else if (bookmarkIds.size <= SQL_BIND_CHUNK_SIZE) {
+                storeDao.observeStoresInBounds(
+                    minLat = bounds.minLat,
+                    maxLat = bounds.maxLat,
+                    minLng = bounds.minLng,
+                    maxLng = bounds.maxLng,
+                    normalizedQuery = escapedQuery,
+                    hasCategoryFilter = hasCat,
+                    categories = catCodes,
+                    sigungu = sigungu,
+                    cardIssuerCode = cardIssuer.code,
+                    onlyBookmarked = 1,
+                    bookmarkedIds = prepareBookmarkIds(bookmarkIds),
+                ).map { list -> list.map { it.toDomain(isBookmarked = true) } }
+            } else {
+                val bookmarkSet = bookmarkIds.toHashSet()
+                storeDao.observeStoresInBounds(
+                    minLat = bounds.minLat,
+                    maxLat = bounds.maxLat,
+                    minLng = bounds.minLng,
+                    maxLng = bounds.maxLng,
+                    normalizedQuery = escapedQuery,
+                    hasCategoryFilter = hasCat,
+                    categories = catCodes,
+                    sigungu = sigungu,
+                    cardIssuerCode = cardIssuer.code,
+                    onlyBookmarked = 0,
+                    bookmarkedIds = NONE_PLACEHOLDER,
+                ).map { list ->
+                    list.asSequence()
+                        .filter { it.id in bookmarkSet }
+                        .map { it.toDomain(isBookmarked = true) }
+                        .toList()
+                }
+            }
         }
     }
 
@@ -80,30 +123,83 @@ class StoreRepositoryImpl @Inject constructor(
         cardIssuer: CardIssuerFilter,
         onlyBookmarked: Boolean,
     ): Flow<List<SigunguAggregate>> {
-        val normQuery = StoreEntity.normalizeSearchToken(query)
+        val escapedQuery = StoreEntity.escapeLikeToken(query)
         val (hasCat, catCodes) = prepareCategoryParams(categories)
-        return userActivityDao.observeBookmarkedIds().flatMapLatest { bookmarkIds ->
-            storeDao.observeSigunguCounts(
+        if (!onlyBookmarked) {
+            return storeDao.observeSigunguCounts(
                 minLat = bounds.minLat,
                 maxLat = bounds.maxLat,
                 minLng = bounds.minLng,
                 maxLng = bounds.maxLng,
-                normalizedQuery = normQuery,
+                normalizedQuery = escapedQuery,
                 hasCategoryFilter = hasCat,
                 categories = catCodes,
                 sigungu = sigungu,
                 cardIssuerCode = cardIssuer.code,
-                onlyBookmarked = if (onlyBookmarked) 1 else 0,
-                bookmarkedIds = prepareBookmarkIds(bookmarkIds),
-            ).map { rows ->
-                rows.mapNotNull { row ->
-                    val region = JeonnamSigungu.findByName(row.sigungu) ?: return@mapNotNull null
-                    val lat = region.centerLat ?: return@mapNotNull null
-                    val lng = region.centerLng ?: return@mapNotNull null
-                    SigunguAggregate(row.sigungu, row.count, lat, lng)
+                onlyBookmarked = 0,
+                bookmarkedIds = NONE_PLACEHOLDER,
+            ).map(::toSigunguAggregates)
+        }
+        return userActivityDao.observeBookmarkedIds().flatMapLatest { bookmarkIds ->
+            if (bookmarkIds.isEmpty()) {
+                flowOf(emptyList())
+            } else if (bookmarkIds.size <= SQL_BIND_CHUNK_SIZE) {
+                storeDao.observeSigunguCounts(
+                    minLat = bounds.minLat,
+                    maxLat = bounds.maxLat,
+                    minLng = bounds.minLng,
+                    maxLng = bounds.maxLng,
+                    normalizedQuery = escapedQuery,
+                    hasCategoryFilter = hasCat,
+                    categories = catCodes,
+                    sigungu = sigungu,
+                    cardIssuerCode = cardIssuer.code,
+                    onlyBookmarked = 1,
+                    bookmarkedIds = prepareBookmarkIds(bookmarkIds),
+                ).map(::toSigunguAggregates)
+            } else {
+                val chunkFlows = bookmarkIds.chunked(SQL_BIND_CHUNK_SIZE).map { chunk ->
+                    storeDao.observeSigunguCounts(
+                        minLat = bounds.minLat,
+                        maxLat = bounds.maxLat,
+                        minLng = bounds.minLng,
+                        maxLng = bounds.maxLng,
+                        normalizedQuery = escapedQuery,
+                        hasCategoryFilter = hasCat,
+                        categories = catCodes,
+                        sigungu = sigungu,
+                        cardIssuerCode = cardIssuer.code,
+                        onlyBookmarked = 1,
+                        bookmarkedIds = chunk,
+                    )
+                }
+                combine(chunkFlows) { chunkResults ->
+                    val mergedCounts = LinkedHashMap<String, Int>()
+                    for (rows in chunkResults) {
+                        for (row in rows) {
+                            mergedCounts[row.sigungu] = (mergedCounts[row.sigungu] ?: 0) + row.count
+                        }
+                    }
+                    mergedCounts.entries
+                        .sortedByDescending { it.value }
+                        .mapNotNull { (sg, count) ->
+                            val region = JeonnamSigungu.findByName(sg) ?: return@mapNotNull null
+                            val lat = region.centerLat ?: return@mapNotNull null
+                            val lng = region.centerLng ?: return@mapNotNull null
+                            SigunguAggregate(sg, count, lat, lng)
+                        }
                 }
             }
         }
+    }
+
+    private fun toSigunguAggregates(
+        rows: List<com.darkkaiser.jeonnamculturemap.data.local.dao.SigunguCountRow>,
+    ): List<SigunguAggregate> = rows.mapNotNull { row ->
+        val region = JeonnamSigungu.findByName(row.sigungu) ?: return@mapNotNull null
+        val lat = region.centerLat ?: return@mapNotNull null
+        val lng = region.centerLng ?: return@mapNotNull null
+        SigunguAggregate(row.sigungu, row.count, lat, lng)
     }
 
     override fun searchAllStores(
@@ -118,7 +214,7 @@ class StoreRepositoryImpl @Inject constructor(
         userLng: Double?,
         onlyUngeocoded: Boolean,
     ): Flow<List<Store>> {
-        val normQuery = StoreEntity.normalizeSearchToken(query)
+        val escapedQuery = StoreEntity.escapeLikeToken(query)
         val (hasCat, catCodes) = prepareCategoryParams(categories)
         val cosLatSq = if (userLat != null) {
             val c = cos(Math.toRadians(userLat))
@@ -126,23 +222,72 @@ class StoreRepositoryImpl @Inject constructor(
         } else {
             0.6742
         }
+        if (!onlyBookmarked) {
+            return combine(
+                storeDao.searchAllStores(
+                    normalizedQuery = escapedQuery,
+                    hasCategoryFilter = hasCat,
+                    categories = catCodes,
+                    sigungu = sigungu,
+                    cardIssuerCode = cardIssuer.code,
+                    onlyBookmarked = 0,
+                    bookmarkedIds = NONE_PLACEHOLDER,
+                    limit = limit,
+                    sortByDistance = if (sortByDistance) 1 else 0,
+                    userLat = userLat,
+                    userLng = userLng,
+                    cosLatSq = cosLatSq,
+                    onlyUngeocoded = if (onlyUngeocoded) 1 else 0,
+                ),
+                userActivityDao.observeBookmarkedIds(),
+            ) { entities, bookmarkIds ->
+                val bookmarkSet = bookmarkIds.toHashSet()
+                entities.map { it.toDomain(isBookmarked = it.id in bookmarkSet) }
+            }
+        }
         return userActivityDao.observeBookmarkedIds().flatMapLatest { bookmarkIds ->
-            val bookmarkSet = bookmarkIds.toHashSet()
-            storeDao.searchAllStores(
-                normalizedQuery = normQuery,
-                hasCategoryFilter = hasCat,
-                categories = catCodes,
-                sigungu = sigungu,
-                cardIssuerCode = cardIssuer.code,
-                onlyBookmarked = if (onlyBookmarked) 1 else 0,
-                bookmarkedIds = prepareBookmarkIds(bookmarkIds),
-                limit = limit,
-                sortByDistance = if (sortByDistance) 1 else 0,
-                userLat = userLat,
-                userLng = userLng,
-                cosLatSq = cosLatSq,
-                onlyUngeocoded = if (onlyUngeocoded) 1 else 0,
-            ).map { list -> list.map { it.toDomain(isBookmarked = it.id in bookmarkSet) } }
+            if (bookmarkIds.isEmpty()) {
+                flowOf(emptyList())
+            } else if (bookmarkIds.size <= SQL_BIND_CHUNK_SIZE) {
+                storeDao.searchAllStores(
+                    normalizedQuery = escapedQuery,
+                    hasCategoryFilter = hasCat,
+                    categories = catCodes,
+                    sigungu = sigungu,
+                    cardIssuerCode = cardIssuer.code,
+                    onlyBookmarked = 1,
+                    bookmarkedIds = prepareBookmarkIds(bookmarkIds),
+                    limit = limit,
+                    sortByDistance = if (sortByDistance) 1 else 0,
+                    userLat = userLat,
+                    userLng = userLng,
+                    cosLatSq = cosLatSq,
+                    onlyUngeocoded = if (onlyUngeocoded) 1 else 0,
+                ).map { list -> list.map { it.toDomain(isBookmarked = true) } }
+            } else {
+                val bookmarkSet = bookmarkIds.toHashSet()
+                storeDao.searchAllStores(
+                    normalizedQuery = escapedQuery,
+                    hasCategoryFilter = hasCat,
+                    categories = catCodes,
+                    sigungu = sigungu,
+                    cardIssuerCode = cardIssuer.code,
+                    onlyBookmarked = 0,
+                    bookmarkedIds = NONE_PLACEHOLDER,
+                    limit = Int.MAX_VALUE,
+                    sortByDistance = if (sortByDistance) 1 else 0,
+                    userLat = userLat,
+                    userLng = userLng,
+                    cosLatSq = cosLatSq,
+                    onlyUngeocoded = if (onlyUngeocoded) 1 else 0,
+                ).map { list ->
+                    list.asSequence()
+                        .filter { it.id in bookmarkSet }
+                        .take(limit)
+                        .map { it.toDomain(isBookmarked = true) }
+                        .toList()
+                }
+            }
         }
     }
 
@@ -153,18 +298,46 @@ class StoreRepositoryImpl @Inject constructor(
         cardIssuer: CardIssuerFilter,
         onlyBookmarked: Boolean,
     ): Flow<Int> {
-        val normQuery = StoreEntity.normalizeSearchToken(query)
+        val escapedQuery = StoreEntity.escapeLikeToken(query)
         val (hasCat, catCodes) = prepareCategoryParams(categories)
-        return userActivityDao.observeBookmarkedIds().flatMapLatest { bookmarkIds ->
-            storeDao.observeUngeocodedCount(
-                normalizedQuery = normQuery,
+        if (!onlyBookmarked) {
+            return storeDao.observeUngeocodedCount(
+                normalizedQuery = escapedQuery,
                 hasCategoryFilter = hasCat,
                 categories = catCodes,
                 sigungu = sigungu,
                 cardIssuerCode = cardIssuer.code,
-                onlyBookmarked = if (onlyBookmarked) 1 else 0,
-                bookmarkedIds = prepareBookmarkIds(bookmarkIds),
+                onlyBookmarked = 0,
+                bookmarkedIds = NONE_PLACEHOLDER,
             )
+        }
+        return userActivityDao.observeBookmarkedIds().flatMapLatest { bookmarkIds ->
+            if (bookmarkIds.isEmpty()) {
+                flowOf(0)
+            } else if (bookmarkIds.size <= SQL_BIND_CHUNK_SIZE) {
+                storeDao.observeUngeocodedCount(
+                    normalizedQuery = escapedQuery,
+                    hasCategoryFilter = hasCat,
+                    categories = catCodes,
+                    sigungu = sigungu,
+                    cardIssuerCode = cardIssuer.code,
+                    onlyBookmarked = 1,
+                    bookmarkedIds = prepareBookmarkIds(bookmarkIds),
+                )
+            } else {
+                val chunkFlows = bookmarkIds.chunked(SQL_BIND_CHUNK_SIZE).map { chunk ->
+                    storeDao.observeUngeocodedCount(
+                        normalizedQuery = escapedQuery,
+                        hasCategoryFilter = hasCat,
+                        categories = catCodes,
+                        sigungu = sigungu,
+                        cardIssuerCode = cardIssuer.code,
+                        onlyBookmarked = 1,
+                        bookmarkedIds = chunk,
+                    )
+                }
+                combine(chunkFlows) { counts -> counts.sum() }
+            }
         }
     }
 
@@ -181,9 +354,22 @@ class StoreRepositoryImpl @Inject constructor(
         userActivityDao.observeBookmarkedIds().flatMapLatest { ids ->
             if (ids.isEmpty()) {
                 flowOf(emptyList())
-            } else {
+            } else if (ids.size <= SQL_BIND_CHUNK_SIZE) {
                 storeDao.observeStoresByIds(ids).map { entities ->
                     val byId = entities.associateBy { it.id }
+                    ids.mapNotNull { byId[it]?.toDomain(isBookmarked = true) }
+                }
+            } else {
+                val chunkFlows = ids.chunked(SQL_BIND_CHUNK_SIZE).map { chunk ->
+                    storeDao.observeStoresByIds(chunk)
+                }
+                combine(chunkFlows) { chunkLists ->
+                    val byId = HashMap<String, StoreEntity>(ids.size)
+                    for (entities in chunkLists) {
+                        for (entity in entities) {
+                            byId[entity.id] = entity
+                        }
+                    }
                     ids.mapNotNull { byId[it]?.toDomain(isBookmarked = true) }
                 }
             }
@@ -200,15 +386,8 @@ class StoreRepositoryImpl @Inject constructor(
 
     override fun observePolicyInfo(): Flow<PolicyInfo> = syncManager.policyInfo
 
-    override suspend fun toggleBookmark(storeId: String): Boolean {
-        return if (userActivityDao.isBookmarked(storeId)) {
-            userActivityDao.deleteBookmark(storeId)
-            false
-        } else {
-            userActivityDao.insertBookmark(BookmarkEntity(storeId))
-            true
-        }
-    }
+    override suspend fun toggleBookmark(storeId: String): Boolean =
+        userActivityDao.toggleBookmark(storeId)
 
     override suspend fun saveStoreNote(storeId: String, note: String) {
         val trimmed = note.trim()
@@ -239,4 +418,9 @@ class StoreRepositoryImpl @Inject constructor(
 
     override suspend fun syncFromRemote(force: Boolean, onProgress: (SyncProgress) -> Unit): SyncResult =
         syncManager.syncFromRemote(force, onProgress)
+
+    companion object {
+        private val NONE_PLACEHOLDER = listOf("_NONE_")
+        private const val SQL_BIND_CHUNK_SIZE = 900
+    }
 }

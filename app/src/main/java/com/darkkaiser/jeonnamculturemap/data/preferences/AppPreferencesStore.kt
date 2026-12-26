@@ -2,8 +2,10 @@ package com.darkkaiser.jeonnamculturemap.data.preferences
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
@@ -13,12 +15,15 @@ import com.darkkaiser.jeonnamculturemap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamculturemap.domain.model.TravelMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val Context.appPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "culture_app_preferences",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
 @Singleton
@@ -33,23 +38,27 @@ class AppPreferencesStore @Inject constructor(
         val TRAVEL_MODE = stringPreferencesKey("travel_mode")
     }
 
-    val themeModeFlow: Flow<AppThemeMode> = context.appPrefsDataStore.data.map { prefs ->
+    private val safeData: Flow<Preferences> = context.appPrefsDataStore.data.catch { e ->
+        if (e is IOException) emit(emptyPreferences()) else throw e
+    }
+
+    val themeModeFlow: Flow<AppThemeMode> = safeData.map { prefs ->
         AppThemeMode.fromCode(prefs[Keys.THEME_MODE])
     }
 
-    val externalMapPreferenceFlow: Flow<ExternalMapPreference> = context.appPrefsDataStore.data.map { prefs ->
+    val externalMapPreferenceFlow: Flow<ExternalMapPreference> = safeData.map { prefs ->
         ExternalMapPreference.fromCode(prefs[Keys.EXTERNAL_MAP])
     }
 
-    val mapVisualStyleFlow: Flow<MapVisualStyle> = context.appPrefsDataStore.data.map { prefs ->
+    val mapVisualStyleFlow: Flow<MapVisualStyle> = safeData.map { prefs ->
         MapVisualStyle.fromCode(prefs[Keys.MAP_VISUAL_STYLE])
     }
 
-    val cardIssuerFilterFlow: Flow<CardIssuerFilter> = context.appPrefsDataStore.data.map { prefs ->
+    val cardIssuerFilterFlow: Flow<CardIssuerFilter> = safeData.map { prefs ->
         CardIssuerFilter.fromCode(prefs[Keys.CARD_ISSUER_FILTER])
     }
 
-    val travelModeFlow: Flow<TravelMode> = context.appPrefsDataStore.data.map { prefs ->
+    val travelModeFlow: Flow<TravelMode> = safeData.map { prefs ->
         TravelMode.fromCode(prefs[Keys.TRAVEL_MODE])
     }
 

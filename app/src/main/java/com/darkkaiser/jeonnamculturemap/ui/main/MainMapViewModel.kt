@@ -1,5 +1,6 @@
 package com.darkkaiser.jeonnamculturemap.ui.main
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.darkkaiser.jeonnamculturemap.data.preferences.AppPreferencesStore
@@ -30,6 +31,7 @@ import com.darkkaiser.jeonnamculturemap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamculturemap.domain.util.StoreClusterer
 import com.darkkaiser.jeonnamculturemap.domain.util.ZoomDisplayPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,7 +40,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -72,11 +76,20 @@ private data class MapFilterState(
     val onlyBookmarked: Boolean,
 )
 
+private data class RegionFilterState(
+    val query: String,
+    val categories: Set<StoreCategory>,
+    val sigungu: String?,
+    val cardIssuer: CardIssuerFilter,
+    val onlyBookmarked: Boolean,
+)
+
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class MainMapViewModel @Inject constructor(
     private val repository: StoreRepository,
     private val prefs: AppPreferencesStore,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     private val commandIdGen = AtomicLong(1L)
@@ -103,24 +116,36 @@ class MainMapViewModel @Inject constructor(
     private val _syncNoticeMessage = MutableStateFlow<String?>(null)
     val syncNoticeMessage: StateFlow<String?> = _syncNoticeMessage.asStateFlow()
 
+    private val restoredCameraPosition: CameraPositionState? = run {
+        val lat = savedStateHandle.get<Double>(KEY_CAMERA_LAT)
+        val lng = savedStateHandle.get<Double>(KEY_CAMERA_LNG)
+        val zoom = savedStateHandle.get<Double>(KEY_CAMERA_ZOOM)
+        if (lat != null && lng != null && zoom != null) CameraPositionState(lat, lng, zoom) else null
+    }
+
     private val _bounds = MutableStateFlow(GeoBounds.JEONNAM_DEFAULT)
-    private val _zoom = MutableStateFlow(JeonnamSigungu.DEFAULT_ZOOM)
-    private val _lastCameraPosition = MutableStateFlow<CameraPositionState?>(null)
+    private val _zoom = MutableStateFlow(restoredCameraPosition?.zoom ?: JeonnamSigungu.DEFAULT_ZOOM)
+    private val _lastCameraPosition = MutableStateFlow(restoredCameraPosition)
     val lastCameraPosition: StateFlow<CameraPositionState?> = _lastCameraPosition.asStateFlow()
 
-    private val _searchQuery = MutableStateFlow("")
+    private val _searchQuery = MutableStateFlow(savedStateHandle.get<String>(KEY_SEARCH_QUERY).orEmpty())
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _selectedCategories = MutableStateFlow<Set<StoreCategory>>(emptySet())
+    private val _selectedCategories = MutableStateFlow(
+        savedStateHandle.get<ArrayList<String>>(KEY_SELECTED_CATEGORIES)
+            ?.map { StoreCategory.fromCode(it) }
+            ?.toSet()
+            ?: emptySet(),
+    )
     val selectedCategories: StateFlow<Set<StoreCategory>> = _selectedCategories.asStateFlow()
 
-    private val _selectedSigungu = MutableStateFlow<String?>(null)
+    private val _selectedSigungu = MutableStateFlow(savedStateHandle.get<String>(KEY_SELECTED_SIGUNGU))
     val selectedSigungu: StateFlow<String?> = _selectedSigungu.asStateFlow()
 
-    private val _onlyBookmarked = MutableStateFlow(false)
+    private val _onlyBookmarked = MutableStateFlow(savedStateHandle.get<Boolean>(KEY_ONLY_BOOKMARKED) ?: false)
     val onlyBookmarked: StateFlow<Boolean> = _onlyBookmarked.asStateFlow()
 
-    private val _onlyUngeocoded = MutableStateFlow(false)
+    private val _onlyUngeocoded = MutableStateFlow(savedStateHandle.get<Boolean>(KEY_ONLY_UNGEOCODED) ?: false)
     val onlyUngeocoded: StateFlow<Boolean> = _onlyUngeocoded.asStateFlow()
 
     private val _sortOption = MutableStateFlow(SortOption.DISTANCE)
@@ -164,7 +189,9 @@ class MainMapViewModel @Inject constructor(
     )
 
     /** 지도·검색에서 일시적으로 변경한 카드사 필터(null이면 defaultCardIssuer 사용) */
-    private val _cardIssuerOverride = MutableStateFlow<CardIssuerFilter?>(null)
+    private val _cardIssuerOverride = MutableStateFlow(
+        savedStateHandle.get<String>(KEY_CARD_ISSUER_OVERRIDE)?.let { CardIssuerFilter.fromCode(it) },
+    )
 
     val cardIssuer: StateFlow<CardIssuerFilter> = combine(
         defaultCardIssuer,
@@ -232,7 +259,7 @@ class MainMapViewModel @Inject constructor(
             )
             BookmarkSortOption.NAME -> withDist.sortedBy { it.name }
         }
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList(),
@@ -256,24 +283,35 @@ class MainMapViewModel @Inject constructor(
         emptyList(),
     )
 
-    private val debouncedFilter = combine(
-        _bounds.debounce(250),
+    private val debouncedRegionFilter = combine(
         _searchQuery.debounce(150),
         _selectedCategories,
         _selectedSigungu,
         cardIssuer,
         _onlyBookmarked,
-    ) { arr ->
-        @Suppress("UNCHECKED_CAST")
-        MapFilterState(
-            bounds = arr[0] as GeoBounds,
-            query = arr[1] as String,
-            categories = arr[2] as Set<StoreCategory>,
-            sigungu = arr[3] as String?,
-            cardIssuer = arr[4] as CardIssuerFilter,
-            onlyBookmarked = arr[5] as Boolean,
+    ) { query, categories, sigungu, issuer, onlyBookmarked ->
+        RegionFilterState(
+            query = query,
+            categories = categories,
+            sigungu = sigungu,
+            cardIssuer = issuer,
+            onlyBookmarked = onlyBookmarked,
         )
-    }
+    }.distinctUntilChanged()
+
+    private val debouncedFilter = combine(
+        _bounds.debounce(250),
+        debouncedRegionFilter,
+    ) { bounds, region ->
+        MapFilterState(
+            bounds = bounds,
+            query = region.query,
+            categories = region.categories,
+            sigungu = region.sigungu,
+            cardIssuer = region.cardIssuer,
+            onlyBookmarked = region.onlyBookmarked,
+        )
+    }.distinctUntilChanged()
 
     val storesInBounds: StateFlow<List<Store>> = combine(
         debouncedFilter.flatMapLatest { f ->
@@ -307,9 +345,9 @@ class MainMapViewModel @Inject constructor(
             )
             SortOption.NAME -> withDist.sortedBy { it.name }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val sigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedFilter.flatMapLatest { f ->
+    val sigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedRegionFilter.flatMapLatest { f ->
         repository.observeSigunguCounts(
             bounds = GeoBounds.JEONNAM_DEFAULT,
             query = f.query,
@@ -321,28 +359,34 @@ class MainMapViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** 시·군 선택 시트에서 현재 필터(특정 시·군 제외) 기준 전남 22개 시·군별 건수를 표시하기 위한 집계 */
-    val allSigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedFilter.flatMapLatest { f ->
-        repository.observeSigunguCounts(
-            bounds = GeoBounds.JEONNAM_DEFAULT,
-            query = f.query,
-            categories = f.categories,
-            sigungu = null,
-            cardIssuer = f.cardIssuer,
-            onlyBookmarked = f.onlyBookmarked,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allSigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedRegionFilter
+        .map { it.copy(sigungu = null) }
+        .distinctUntilChanged()
+        .flatMapLatest { f ->
+            repository.observeSigunguCounts(
+                bounds = GeoBounds.JEONNAM_DEFAULT,
+                query = f.query,
+                categories = f.categories,
+                sigungu = null,
+                cardIssuer = f.cardIssuer,
+                onlyBookmarked = f.onlyBookmarked,
+            )
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** 검색 오버레이(전체 사용처 대상)에서 시·군 선택 시트 건수를 표시하기 위한 집계 */
-    val searchSigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedFilter.flatMapLatest { f ->
-        repository.observeSigunguCounts(
-            bounds = GeoBounds.JEONNAM_DEFAULT,
-            query = f.query,
-            categories = f.categories,
-            sigungu = null,
-            cardIssuer = f.cardIssuer,
-            onlyBookmarked = false,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val searchSigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedRegionFilter
+        .map { it.copy(sigungu = null, onlyBookmarked = false) }
+        .distinctUntilChanged()
+        .flatMapLatest { f ->
+            repository.observeSigunguCounts(
+                bounds = GeoBounds.JEONNAM_DEFAULT,
+                query = f.query,
+                categories = f.categories,
+                sigungu = null,
+                cardIssuer = f.cardIssuer,
+                onlyBookmarked = false,
+            )
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val ungeocodedCount: StateFlow<Int> = combine(
         _searchQuery.debounce(150),
@@ -351,7 +395,7 @@ class MainMapViewModel @Inject constructor(
         cardIssuer,
     ) { q, cats, sg, issuer ->
         UngeocodedParams(q, cats, sg, issuer)
-    }.flatMapLatest { p ->
+    }.distinctUntilChanged().flatMapLatest { p ->
         repository.observeUngeocodedCount(
             query = p.query,
             categories = p.categories,
@@ -365,13 +409,13 @@ class MainMapViewModel @Inject constructor(
         ZoomDisplayPolicy.resolve(z, list.size)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MapDisplayMode.INDIVIDUAL_PIN)
 
-    val coordinateGroups: StateFlow<List<SameLocationGroup>> = storesInBounds.map { list ->
-        StoreClusterer.groupSameLocations(list)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val coordinateGroups: StateFlow<List<SameLocationGroup>> = combine(storesInBounds, displayMode) { list, mode ->
+        if (mode == MapDisplayMode.INDIVIDUAL_PIN) StoreClusterer.groupSameLocations(list) else emptyList()
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val clusterItems: StateFlow<List<ClusterItem>> = combine(storesInBounds, _zoom, displayMode) { list, z, mode ->
         if (mode == MapDisplayMode.CLUSTER) StoreClusterer.cluster(list, z) else emptyList()
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val searchResults: StateFlow<List<Store>> = combine(
         _searchQuery.debounce(150),
@@ -392,7 +436,7 @@ class MainMapViewModel @Inject constructor(
             onlyUngeocoded = arr[5] as Boolean,
             sortOption = arr[6] as SortOption,
         )
-    }.flatMapLatest { p ->
+    }.distinctUntilChanged().flatMapLatest { p ->
         repository.searchAllStores(
             query = p.query,
             categories = p.categories,
@@ -413,7 +457,7 @@ class MainMapViewModel @Inject constructor(
                 s.copy(distanceMeters = d)
             }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private data class SearchParams(
         val query: String,
@@ -500,15 +544,20 @@ class MainMapViewModel @Inject constructor(
         _zoom.value = zoom
         if (center != null) {
             _lastCameraPosition.value = CameraPositionState(center.latitude, center.longitude, zoom)
+            savedStateHandle[KEY_CAMERA_LAT] = center.latitude
+            savedStateHandle[KEY_CAMERA_LNG] = center.longitude
+            savedStateHandle[KEY_CAMERA_ZOOM] = zoom
         }
     }
 
     fun onSearchQueryChange(query: String) {
         _searchQuery.value = query
+        savedStateHandle[KEY_SEARCH_QUERY] = query
     }
 
     fun commitSearchQuery(query: String) {
         _searchQuery.value = query
+        savedStateHandle[KEY_SEARCH_QUERY] = query
         viewModelScope.launch { repository.recordRecentSearch(query) }
     }
 
@@ -520,47 +569,56 @@ class MainMapViewModel @Inject constructor(
         viewModelScope.launch { repository.clearRecentSearches() }
     }
 
+    private fun updateSelectedCategories(next: Set<StoreCategory>) {
+        _selectedCategories.value = next
+        savedStateHandle[KEY_SELECTED_CATEGORIES] = ArrayList(next.map { it.code })
+    }
+
     fun toggleCategory(category: StoreCategory) {
         val next = _selectedCategories.value.toMutableSet()
         if (!next.add(category)) next.remove(category)
-        _selectedCategories.value = next
+        updateSelectedCategories(next)
     }
 
     fun selectSingleCategory(category: StoreCategory) {
-        _selectedCategories.value = setOf(category)
+        updateSelectedCategories(setOf(category))
     }
 
     fun clearCategories() {
-        _selectedCategories.value = emptySet()
+        updateSelectedCategories(emptySet())
     }
 
     fun toggleOnlyBookmarked() {
-        _onlyBookmarked.value = !_onlyBookmarked.value
+        setOnlyBookmarked(!_onlyBookmarked.value)
     }
 
     fun setOnlyBookmarked(enabled: Boolean) {
         _onlyBookmarked.value = enabled
+        savedStateHandle[KEY_ONLY_BOOKMARKED] = enabled
     }
 
     fun toggleOnlyUngeocoded() {
-        _onlyUngeocoded.value = !_onlyUngeocoded.value
+        setOnlyUngeocoded(!_onlyUngeocoded.value)
     }
 
     fun setOnlyUngeocoded(enabled: Boolean) {
         _onlyUngeocoded.value = enabled
+        savedStateHandle[KEY_ONLY_UNGEOCODED] = enabled
     }
 
     /** 검색어는 유지하고 업종·시군·즐겨찾기·위치 미확인·일시적 카드사 필터만 초기화 */
     fun resetExtraFilters() {
-        _selectedCategories.value = emptySet()
+        updateSelectedCategories(emptySet())
         _selectedSigungu.value = null
-        _onlyBookmarked.value = false
-        _onlyUngeocoded.value = false
+        savedStateHandle[KEY_SELECTED_SIGUNGU] = null
+        setOnlyBookmarked(false)
+        setOnlyUngeocoded(false)
         _cardIssuerOverride.value = null
+        savedStateHandle[KEY_CARD_ISSUER_OVERRIDE] = null
     }
 
     fun resetAllFilters() {
-        _searchQuery.value = ""
+        onSearchQueryChange("")
         resetExtraFilters()
     }
 
@@ -570,6 +628,7 @@ class MainMapViewModel @Inject constructor(
 
     fun selectSigungu(sigungu: String?) {
         _selectedSigungu.value = sigungu
+        savedStateHandle[KEY_SELECTED_SIGUNGU] = sigungu
         if (sigungu != null) {
             JeonnamSigungu.findByName(sigungu)?.let { reg ->
                 if (reg.centerLat != null && reg.centerLng != null) {
@@ -581,12 +640,15 @@ class MainMapViewModel @Inject constructor(
 
     /** 지도/검색 상단 칩에서 일시적으로 카드사 필터 전환(영구 기본 설정은 보존) */
     fun selectCardIssuer(filter: CardIssuerFilter) {
-        _cardIssuerOverride.value = if (filter == defaultCardIssuer.value) null else filter
+        val next = if (filter == defaultCardIssuer.value) null else filter
+        _cardIssuerOverride.value = next
+        savedStateHandle[KEY_CARD_ISSUER_OVERRIDE] = next?.code
     }
 
     /** 메뉴에서 '내 발급 카드사 기본 필터'를 영구 저장 */
     fun setDefaultCardIssuer(filter: CardIssuerFilter) {
         _cardIssuerOverride.value = null
+        savedStateHandle[KEY_CARD_ISSUER_OVERRIDE] = null
         viewModelScope.launch { prefs.setCardIssuerFilter(filter) }
     }
 
@@ -705,5 +767,17 @@ class MainMapViewModel @Inject constructor(
 
     fun consumeZoomCommand(id: Long) {
         if (_pendingZoomCommand.value?.id == id) _pendingZoomCommand.value = null
+    }
+
+    companion object {
+        private const val KEY_SEARCH_QUERY = "search_query"
+        private const val KEY_SELECTED_CATEGORIES = "selected_categories"
+        private const val KEY_SELECTED_SIGUNGU = "selected_sigungu"
+        private const val KEY_ONLY_BOOKMARKED = "only_bookmarked"
+        private const val KEY_ONLY_UNGEOCODED = "only_ungeocoded"
+        private const val KEY_CARD_ISSUER_OVERRIDE = "card_issuer_override"
+        private const val KEY_CAMERA_LAT = "camera_lat"
+        private const val KEY_CAMERA_LNG = "camera_lng"
+        private const val KEY_CAMERA_ZOOM = "camera_zoom"
     }
 }

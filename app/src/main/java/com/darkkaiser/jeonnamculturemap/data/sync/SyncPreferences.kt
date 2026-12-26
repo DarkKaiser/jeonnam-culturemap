@@ -2,8 +2,10 @@ package com.darkkaiser.jeonnamculturemap.data.sync
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -11,15 +13,18 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.darkkaiser.jeonnamculturemap.domain.model.PolicyInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val Context.syncPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "culture_sync_preferences",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
 interface SyncMetadataStore {
@@ -45,7 +50,11 @@ class DataStoreSyncMetadataStore @Inject constructor(
         val POLICY_INFO_JSON = stringPreferencesKey("policy_info_json")
     }
 
-    override val metadataFlow: Flow<SyncMetadata> = context.syncPrefsDataStore.data.map { prefs ->
+    private val safeData: Flow<Preferences> = context.syncPrefsDataStore.data.catch { e ->
+        if (e is IOException) emit(emptyPreferences()) else throw e
+    }
+
+    override val metadataFlow: Flow<SyncMetadata> = safeData.map { prefs ->
         SyncMetadata(
             version = prefs[Keys.VERSION].orEmpty(),
             lastSyncedAtMillis = prefs[Keys.LAST_SYNCED_AT] ?: 0L,
@@ -56,7 +65,7 @@ class DataStoreSyncMetadataStore @Inject constructor(
         )
     }
 
-    override val policyInfoFlow: Flow<PolicyInfo> = context.syncPrefsDataStore.data.map { prefs ->
+    override val policyInfoFlow: Flow<PolicyInfo> = safeData.map { prefs ->
         val raw = prefs[Keys.POLICY_INFO_JSON]
         if (raw.isNullOrBlank()) {
             PolicyInfo()

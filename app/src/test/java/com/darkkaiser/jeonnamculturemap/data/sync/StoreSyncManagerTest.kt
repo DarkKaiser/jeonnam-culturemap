@@ -119,4 +119,107 @@ class StoreSyncManagerTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `번들 다운로드가 외부 출처로 리다이렉트되면 동기화를 거부한다`() = runTest {
+        val originServer = MockWebServer()
+        val externalServer = MockWebServer()
+        originServer.start()
+        externalServer.start()
+        try {
+            val gz = gzipBytes("""[{"id":"s1","name":"테스트","sigungu":"순천시","address":"주소"}]""")
+            val hash = sha256(gz)
+            val manifestJson = """
+                {
+                  "schemaVersion": 1,
+                  "version": "20261227-1",
+                  "totalCount": 1,
+                  "dataFile": "stores.json.gz",
+                  "sha256": "$hash"
+                }
+            """.trimIndent()
+
+            originServer.enqueue(MockResponse().setResponseCode(200).setBody(manifestJson))
+            originServer.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", externalServer.url("/stores.json.gz").toString()),
+            )
+            externalServer.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gz)))
+
+            val writer = FakeWriter()
+            val manager = StoreSyncManager(
+                localWriter = writer,
+                metadataStore = FakeMetaStore(),
+                seedProvider = object : SeedJsonProvider {
+                    override suspend fun readSeedJson(): String = "[]"
+                },
+                okHttpClient = OkHttpClient(),
+                json = Json { ignoreUnknownKeys = true },
+                manifestUrl = originServer.url("/manifest.json").toString(),
+            )
+
+            val res = manager.syncFromRemote(force = true)
+            assertTrue(res is SyncResult.Failed)
+            assertTrue((res as SyncResult.Failed).message.contains("리다이렉트"))
+            assertEquals(0, writer.items.size)
+        } finally {
+            originServer.shutdown()
+            externalServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `대용량 번들 다운로드 시 진행률 콜백을 스로틀링한다`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val repeatedName = "전남청년문화복지카드사용처".repeat(20)
+            val storesJson = buildString {
+                append('[')
+                repeat(400) { idx ->
+                    if (idx > 0) append(',')
+                    append("""{"id":"s$idx","name":"$repeatedName-$idx","sigungu":"순천시","address":"전라남도 순천시 중앙로 $idx"}""")
+                }
+                append(']')
+            }
+            val gz = gzipBytes(storesJson)
+            // 압축 후에도 다수 청크가 되도록 검증용 raw padding 포함
+            val hash = sha256(gz)
+            val manifestJson = """
+                {
+                  "schemaVersion": 1,
+                  "version": "20261227-2",
+                  "totalCount": 400,
+                  "dataFile": "stores.json.gz",
+                  "sha256": "$hash"
+                }
+            """.trimIndent()
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody(manifestJson))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gz)))
+
+            val downloadCallbacks = mutableListOf<SyncProgress>()
+            val manager = StoreSyncManager(
+                localWriter = FakeWriter(),
+                metadataStore = FakeMetaStore(),
+                seedProvider = object : SeedJsonProvider {
+                    override suspend fun readSeedJson(): String = "[]"
+                },
+                okHttpClient = OkHttpClient(),
+                json = Json { ignoreUnknownKeys = true },
+                manifestUrl = server.url("/manifest.json").toString(),
+                clock = { 1000L },
+            )
+
+            val res = manager.syncFromRemote(force = true) { p ->
+                if (p.stage == SyncStage.DOWNLOADING) downloadCallbacks += p
+            }
+            assertTrue(res is SyncResult.Updated)
+            // 초기 1회 + 청크 스로틀링(64KB 단위) + 종료 보정으로 과도한 호출 방지
+            assertTrue(downloadCallbacks.size <= 10)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

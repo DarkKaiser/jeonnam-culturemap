@@ -71,7 +71,7 @@ fun BookmarksSheet(
     onRequestLocation: () -> Unit,
     onViewBookmarksOnMap: () -> Unit,
     onSelectStore: (Store) -> Unit,
-    onToggleBookmark: (String) -> Unit,
+    onToggleBookmark: (String, ((Boolean) -> Unit)?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val showScrollToTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
@@ -226,16 +226,24 @@ fun BookmarksSheet(
                                     note = storeNotes[store.id],
                                     onClick = { onSelectStore(store) },
                                     onToggleBookmark = {
-                                        onToggleBookmark(store.id)
-                                        scope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            val result = snackbarHostState.showSnackbar(
-                                                message = "'${store.name}' 즐겨찾기를 해제했습니다.",
-                                                actionLabel = "실행 취소",
-                                                duration = SnackbarDuration.Short,
-                                            )
-                                            if (result == SnackbarResult.ActionPerformed) {
-                                                onToggleBookmark(store.id)
+                                        onToggleBookmark(store.id) { nowBookmarked ->
+                                            scope.launch {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                if (nowBookmarked) {
+                                                    snackbarHostState.showSnackbar(
+                                                        message = "즐겨찾기에 추가했습니다.",
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                } else {
+                                                    val result = snackbarHostState.showSnackbar(
+                                                        message = "'${store.name}' 즐겨찾기를 해제했습니다.",
+                                                        actionLabel = "실행 취소",
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                    if (result == SnackbarResult.ActionPerformed) {
+                                                        onToggleBookmark(store.id, null)
+                                                    }
+                                                }
                                             }
                                         }
                                     },

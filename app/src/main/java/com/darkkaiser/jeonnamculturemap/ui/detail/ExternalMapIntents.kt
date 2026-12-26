@@ -41,14 +41,26 @@ object ExternalMapIntents {
             .onFailure { notifyError(context, "전화 앱을 열 수 없습니다.", onError) }
     }
 
+    internal fun isAllowedWebUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        val parsed = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+        return parsed.scheme.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()
+    }
+
     fun openWebUrl(
         context: Context,
         url: String,
         onError: ((String) -> Unit)? = null,
     ) {
-        if (url.isBlank()) return
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        if (!isAllowedWebUrl(trimmed)) {
+            notifyError(context, "안전하지 않은 웹 주소 형식입니다.", onError)
+            return
+        }
         runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
         }.onFailure {
             notifyError(context, "페이지를 열 수 있는 브라우저 앱이 없습니다.", onError)
         }

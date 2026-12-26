@@ -27,7 +27,7 @@ interface StoreDao {
         WHERE s.latitude IS NOT NULL AND s.longitude IS NOT NULL
           AND s.latitude BETWEEN :minLat AND :maxLat
           AND s.longitude BETWEEN :minLng AND :maxLng
-          AND (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
+          AND (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%' ESCAPE '\')
           AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
           AND (
@@ -59,7 +59,7 @@ interface StoreDao {
         WHERE s.latitude IS NOT NULL AND s.longitude IS NOT NULL
           AND s.latitude BETWEEN :minLat AND :maxLat
           AND s.longitude BETWEEN :minLng AND :maxLng
-          AND (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
+          AND (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%' ESCAPE '\')
           AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
           AND (
@@ -89,7 +89,7 @@ interface StoreDao {
     @Query(
         """
         SELECT s.* FROM stores s
-        WHERE (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
+        WHERE (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%' ESCAPE '\')
           AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
           AND (
@@ -128,7 +128,7 @@ interface StoreDao {
     @Query(
         """
         SELECT COUNT(*) FROM stores s
-        WHERE (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
+        WHERE (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%' ESCAPE '\')
           AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
           AND (

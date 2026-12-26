@@ -143,8 +143,8 @@ fun KakaoMapContainer(
         val boundNonce = retryNonce
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> if (isMapStarted) mapView.resume()
-                Lifecycle.Event.ON_PAUSE -> if (isMapStarted) mapView.pause()
+                Lifecycle.Event.ON_RESUME -> if (isMapStarted) runCatching { mapView.resume() }
+                Lifecycle.Event.ON_PAUSE -> if (isMapStarted) runCatching { mapView.pause() }
                 Lifecycle.Event.ON_DESTROY -> if (boundNonce == currentRetryNonce) overlayController.clear()
                 else -> Unit
             }
@@ -238,6 +238,7 @@ fun KakaoMapContainer(
                                 override fun onMapDestroy() {
                                     mainHandler.post {
                                         if (boundNonce == currentRetryNonce) {
+                                            isMapStarted = false
                                             overlayController.clear()
                                             kakaoMapRef = null
                                         }

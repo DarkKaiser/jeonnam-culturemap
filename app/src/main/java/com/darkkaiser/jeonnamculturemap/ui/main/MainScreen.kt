@@ -100,6 +100,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -224,6 +225,14 @@ fun MainScreen(viewModel: MainMapViewModel) {
     var bannerDismissed by rememberSaveable { mutableStateOf(false) }
     var isLocating by remember { mutableStateOf(false) }
     var pendingMoveCameraAfterPermission by remember { mutableStateOf(true) }
+    var locationTokenSource by remember { mutableStateOf<CancellationTokenSource?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            locationTokenSource?.cancel()
+            locationTokenSource = null
+        }
+    }
 
     val listSheetLazyState = rememberLazyListState()
     val bookmarksLazyState = rememberLazyListState()
@@ -369,9 +378,11 @@ fun MainScreen(viewModel: MainMapViewModel) {
         }
 
         fun fallbackCurrentLocation() {
-            val tokenSource = CancellationTokenSource()
+            locationTokenSource?.cancel()
+            val tokenSource = CancellationTokenSource().also { locationTokenSource = it }
             fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, tokenSource.token)
                 .addOnSuccessListener { current ->
+                    if (locationTokenSource === tokenSource) locationTokenSource = null
                     if (!silent) isLocating = false
                     if (current != null) {
                         viewModel.updateUserLocation(current.latitude, current.longitude, moveCamera = moveCamera)
@@ -380,8 +391,13 @@ fun MainScreen(viewModel: MainMapViewModel) {
                     }
                 }
                 .addOnFailureListener {
+                    if (locationTokenSource === tokenSource) locationTokenSource = null
                     if (!silent) isLocating = false
                     showLocationUnavailableMessage()
+                }
+                .addOnCanceledListener {
+                    if (locationTokenSource === tokenSource) locationTokenSource = null
+                    if (!silent) isLocating = false
                 }
         }
 
@@ -396,6 +412,9 @@ fun MainScreen(viewModel: MainMapViewModel) {
             }
             .addOnFailureListener {
                 fallbackCurrentLocation()
+            }
+            .addOnCanceledListener {
+                if (!silent) isLocating = false
             }
     }
 
@@ -1457,7 +1476,7 @@ fun MainScreen(viewModel: MainMapViewModel) {
             onRequestLocation = { requestMyLocation(moveCamera = false) },
             onViewBookmarksOnMap = { viewBookmarksOnMap() },
             onSelectStore = { store -> viewModel.selectStore(store, moveCamera = false) },
-            onToggleBookmark = { viewModel.toggleBookmark(it) },
+            onToggleBookmark = { id, onResult -> viewModel.toggleBookmark(id, onResult) },
             onDismiss = {
                 showBookmarksSheet = false
                 scope.launch { bookmarksLazyState.scrollToItem(0) }

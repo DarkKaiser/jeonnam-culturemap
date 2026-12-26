@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.darkkaiser.jeonnamculturemap.data.local.entity.BookmarkEntity
 import com.darkkaiser.jeonnamculturemap.data.local.entity.RecentSearchEntity
 import com.darkkaiser.jeonnamculturemap.data.local.entity.StoreNoteEntity
@@ -25,6 +26,17 @@ interface UserActivityDao {
 
     @Query("DELETE FROM bookmarks WHERE storeId = :storeId")
     suspend fun deleteBookmark(storeId: String)
+
+    @Transaction
+    suspend fun toggleBookmark(storeId: String): Boolean {
+        return if (isBookmarked(storeId)) {
+            deleteBookmark(storeId)
+            false
+        } else {
+            insertBookmark(BookmarkEntity(storeId))
+            true
+        }
+    }
 
     @Query("SELECT * FROM store_notes")
     fun observeAllNotes(): Flow<List<StoreNoteEntity>>

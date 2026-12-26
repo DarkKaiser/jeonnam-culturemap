@@ -272,6 +272,11 @@ class StoreSyncManager(
 
     private data class DownloadedBundle(val file: File, val sha256: String)
 
+    private fun isSameOrigin(expected: HttpUrl, actual: HttpUrl): Boolean =
+        actual.scheme == expected.scheme &&
+            actual.host == expected.host &&
+            actual.port == expected.port
+
     private suspend fun downloadBundleToFile(
         manifestHttpUrl: HttpUrl,
         dataFile: String,
@@ -279,11 +284,7 @@ class StoreSyncManager(
     ): Result<DownloadedBundle> {
         val dataHttpUrl = manifestHttpUrl.resolve(dataFile)
             ?: return Result.failure(IllegalArgumentException("데이터 파일 경로 해석 실패: $dataFile"))
-        if (
-            dataHttpUrl.scheme != manifestHttpUrl.scheme ||
-            dataHttpUrl.host != manifestHttpUrl.host ||
-            dataHttpUrl.port != manifestHttpUrl.port
-        ) {
+        if (!isSameOrigin(manifestHttpUrl, dataHttpUrl)) {
             return Result.failure(IllegalArgumentException("허용되지 않은 출처입니다: ${dataHttpUrl.host}"))
         }
         val req = Request.Builder()
@@ -292,6 +293,12 @@ class StoreSyncManager(
             .header("Accept-Encoding", "identity")
             .build()
         return okHttpClient.newCall(req).executeCancellable { resp ->
+            val finalUrl = resp.request.url
+            if (!isSameOrigin(manifestHttpUrl, finalUrl)) {
+                return@executeCancellable Result.failure(
+                    IllegalArgumentException("허용되지 않은 리다이렉트 출처입니다: ${finalUrl.host}"),
+                )
+            }
             if (!resp.isSuccessful) {
                 return@executeCancellable Result.failure(IllegalStateException("번들 다운로드 실패 (HTTP ${resp.code})"))
             }
@@ -304,6 +311,8 @@ class StoreSyncManager(
             val digest = MessageDigest.getInstance("SHA-256")
             val buf = ByteArray(8192)
             var totalRead = 0L
+            var lastReportedBytes = 0L
+            var lastReportedAtMs = 0L
             try {
                 FileOutputStream(bundleFile).use { out ->
                     body.byteStream().use { input ->
@@ -317,9 +326,19 @@ class StoreSyncManager(
                             }
                             out.write(buf, 0, read)
                             digest.update(buf, 0, read)
-                            onDownloadProgress(totalRead, declaredLength)
+                            val nowMs = clock()
+                            val bytesDelta = totalRead - lastReportedBytes
+                            val timeDelta = nowMs - lastReportedAtMs
+                            if (lastReportedAtMs == 0L || bytesDelta >= PROGRESS_MIN_BYTES_STEP || timeDelta >= PROGRESS_MIN_INTERVAL_MS) {
+                                onDownloadProgress(totalRead, declaredLength)
+                                lastReportedBytes = totalRead
+                                lastReportedAtMs = nowMs
+                            }
                         }
                     }
+                }
+                if (totalRead > lastReportedBytes) {
+                    onDownloadProgress(totalRead, declaredLength)
                 }
             } catch (e: Exception) {
                 runCatching { bundleFile.delete() }
@@ -334,5 +353,7 @@ class StoreSyncManager(
         const val SEED_VERSION = "seed-v1"
         const val SUPPORTED_SCHEMA_VERSION = 1
         const val DEFAULT_MAX_BUNDLE_BYTES = 20L * 1024L * 1024L
+        private const val PROGRESS_MIN_BYTES_STEP = 64L * 1024L
+        private const val PROGRESS_MIN_INTERVAL_MS = 50L
     }
 }

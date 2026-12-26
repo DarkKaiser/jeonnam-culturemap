@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,7 +85,9 @@ fun CultureCardGuideSheet(
 ) {
     val context = LocalContext.current
     val syncProgress by syncProgressFlow.collectAsStateWithLifecycle()
-    val deadlineInfo = CultureCardDeadlineCalculator.calculate(policyInfo.deadlineDate)
+    val deadlineInfo = remember(policyInfo.deadlineDate) {
+        CultureCardDeadlineCalculator.calculate(policyInfo.deadlineDate)
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -354,11 +357,13 @@ fun CultureCardGuideSheet(
                 fontWeight = FontWeight.Bold,
             )
             Spacer(modifier = Modifier.height(6.dp))
-            val syncedTimeText = if (syncMetadata.lastSyncedAtMillis > 0L) {
-                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA)
-                    .format(Date(syncMetadata.lastSyncedAtMillis))
-            } else {
-                "기록 없음"
+            val syncedTimeText = remember(syncMetadata.lastSyncedAtMillis) {
+                if (syncMetadata.lastSyncedAtMillis > 0L) {
+                    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA)
+                        .format(Date(syncMetadata.lastSyncedAtMillis))
+                } else {
+                    "기록 없음"
+                }
             }
             Text(
                 text = "총 ${datasetStats.totalCount}곳 (지도 표시 ${datasetStats.geocodedCount}곳 · 위치 미확인 ${datasetStats.ungeocodedCount}곳)\n" +

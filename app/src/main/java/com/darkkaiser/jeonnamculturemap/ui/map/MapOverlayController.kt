@@ -99,10 +99,16 @@ class MapOverlayController(
         clusterItems: List<ClusterItem>? = null,
         isSkyview: Boolean = false,
     ) {
-        val bookmarkedSignature = storesInBounds.fold(0) { acc, store ->
-            if (store.isBookmarked) 31 * acc + store.id.hashCode() else acc
-        }
-        val signature = "${displayMode.name}:${zoom.toInt()}:${sigunguCounts.hashCode()}:${storesInBounds.size}:${coordinateGroups.size}:$isSkyview:${storesInBounds.firstOrNull()?.id}:$bookmarkedSignature"
+        val signature = buildRenderSignature(
+            displayMode = displayMode,
+            zoom = zoom,
+            sigunguCounts = sigunguCounts,
+            storesInBounds = storesInBounds,
+            coordinateGroups = coordinateGroups,
+            clusterItems = clusterItems,
+            isSkyview = isSkyview,
+            fontScale = effectiveFontScale,
+        )
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
 
@@ -406,7 +412,7 @@ class MapOverlayController(
         hasBookmarked: Boolean,
         isSkyview: Boolean,
     ): LabelStyles? {
-        val key = "$count:$hasBookmarked:$isSkyview"
+        val key = "$count:$hasBookmarked:$isSkyview:${(effectiveFontScale * 10).toInt()}"
         multiPinStyleCache.get(key)?.let { return it }
         val label = "${count}곳"
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -594,5 +600,58 @@ class MapOverlayController(
         private const val USER_LOCATION_LAYER_ID = "culture_user_location_layer"
         private const val SELECTED_STORE_LAYER_ID = "culture_selected_store_layer"
         private const val BOOKMARK_GOLD = 0xFFF59E0B.toInt()
+
+        internal fun buildRenderSignature(
+            displayMode: MapDisplayMode,
+            zoom: Double,
+            sigunguCounts: List<SigunguAggregate>,
+            storesInBounds: List<Store>,
+            coordinateGroups: List<SameLocationGroup>,
+            clusterItems: List<ClusterItem>?,
+            isSkyview: Boolean,
+            fontScale: Float,
+        ): String {
+            val fontScaleBucket = (fontScale * 10f).toInt()
+            val contentHash = when (displayMode) {
+                MapDisplayMode.SIGUNGU_BADGE -> sigunguCounts.hashCode()
+                MapDisplayMode.CLUSTER -> {
+                    if (clusterItems != null) {
+                        clusterItems.fold(clusterItems.size) { acc, item ->
+                            val itemHash = when (item) {
+                                is ClusterItem.Cluster -> {
+                                    var h = item.id.hashCode()
+                                    h = 31 * h + item.count
+                                    h = 31 * h + (item.latitude * 10_000.0).toLong().hashCode()
+                                    31 * h + (item.longitude * 10_000.0).toLong().hashCode()
+                                }
+                                is ClusterItem.Single -> {
+                                    var h = item.store.id.hashCode()
+                                    h = 31 * h + item.store.category.ordinal
+                                    31 * h + if (item.store.isBookmarked) 1 else 0
+                                }
+                            }
+                            31 * acc + itemHash
+                        }
+                    } else {
+                        storesInBounds.fold((zoom * 10.0).toInt()) { acc, s ->
+                            var h = 31 * acc + s.id.hashCode()
+                            h = 31 * h + s.category.ordinal
+                            31 * h + if (s.isBookmarked) 1 else 0
+                        }
+                    }
+                }
+                MapDisplayMode.INDIVIDUAL_PIN -> coordinateGroups.fold(coordinateGroups.size) { acc, group ->
+                    val groupHash = group.stores.fold(group.key.hashCode()) { gAcc, s ->
+                        var h = 31 * gAcc + s.id.hashCode()
+                        h = 31 * h + s.name.hashCode()
+                        h = 31 * h + s.category.ordinal
+                        31 * h + if (s.isBookmarked) 1 else 0
+                    }
+                    31 * acc + groupHash
+                }
+            }
+            val zoomBucket = if (displayMode == MapDisplayMode.CLUSTER) (zoom * 10.0).toInt() else zoom.toInt()
+            return "${displayMode.name}:$zoomBucket:$isSkyview:$fontScaleBucket:$contentHash"
+        }
     }
 }

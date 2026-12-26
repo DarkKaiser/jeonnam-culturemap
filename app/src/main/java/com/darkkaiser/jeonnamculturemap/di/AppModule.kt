@@ -81,9 +81,7 @@ object AppModule {
             context,
             UserActivityDatabase::class.java,
             UserActivityDatabase.DB_NAME,
-        )
-            .fallbackToDestructiveMigration(dropAllTables = true)
-            .build()
+        ).build()
 
     @Provides
     fun provideStoreDao(db: AppDatabase): StoreDao = db.storeDao()

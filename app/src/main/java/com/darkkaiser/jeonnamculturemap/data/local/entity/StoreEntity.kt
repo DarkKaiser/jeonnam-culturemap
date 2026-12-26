@@ -53,6 +53,12 @@ data class StoreEntity(
         fun normalizeSearchToken(input: String): String =
             input.lowercase().replace(Regex("\\s+"), "")
 
+        fun escapeLikeToken(input: String): String =
+            normalizeSearchToken(input)
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+
         fun buildSearchIndex(
             name: String,
             category: StoreCategory,

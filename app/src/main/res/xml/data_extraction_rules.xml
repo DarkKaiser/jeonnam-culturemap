@@ -2,8 +2,12 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="database" path="culture_stores.db" />
+        <exclude domain="database" path="culture_stores.db-wal" />
+        <exclude domain="database" path="culture_stores.db-shm" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="database" path="culture_stores.db" />
+        <exclude domain="database" path="culture_stores.db-wal" />
+        <exclude domain="database" path="culture_stores.db-shm" />
     </device-transfer>
 </data-extraction-rules>
