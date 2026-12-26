@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,6 +30,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -60,15 +63,17 @@ fun BookmarksSheet(
     storeNotes: Map<String, String>,
     sortOption: BookmarkSortOption,
     hasUserLocation: Boolean,
+    listState: LazyListState = rememberLazyListState(),
     onChangeSortOption: (BookmarkSortOption) -> Unit,
     onRequestLocation: () -> Unit,
+    onViewBookmarksOnMap: () -> Unit,
     onSelectStore: (Store) -> Unit,
     onToggleBookmark: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
-    val listState = rememberLazyListState()
-    val showScrollToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
+    val showScrollToTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
+    val hasMappedBookmarks = remember(stores) { stores.any { it.hasLocation } }
     val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.72f).dp
     val scope = rememberCoroutineScope()
 
@@ -112,6 +117,24 @@ fun BookmarksSheet(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(sortOption.label, style = MaterialTheme.typography.labelMedium)
                         }
+                    }
+                }
+
+                if (hasMappedBookmarks) {
+                    OutlinedButton(
+                        onClick = onViewBookmarksOnMap,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Map,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("지도에서 즐겨찾기 모아보기", style = MaterialTheme.typography.labelLarge)
                     }
                 }
 

@@ -51,6 +51,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -122,10 +123,21 @@ fun StoreDetailSheet(
         },
     )
 
-    fun showFeedback(message: String) {
+    fun showFeedback(
+        message: String,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
+    ) {
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = actionLabel,
+                duration = SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                onAction?.invoke()
+            }
         }
     }
 
@@ -174,9 +186,15 @@ fun StoreDetailSheet(
                     IconButton(
                         onClick = {
                             onToggleBookmark { nowBookmarked ->
-                                showFeedback(
-                                    if (nowBookmarked) "즐겨찾기에 추가했습니다." else "즐겨찾기에서 해제했습니다.",
-                                )
+                                if (nowBookmarked) {
+                                    showFeedback("즐겨찾기에 추가했습니다.")
+                                } else {
+                                    showFeedback(
+                                        message = "즐겨찾기에서 해제했습니다.",
+                                        actionLabel = "실행 취소",
+                                        onAction = { onToggleBookmark {} },
+                                    )
+                                }
                             }
                         },
                     ) {

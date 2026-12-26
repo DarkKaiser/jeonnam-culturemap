@@ -95,6 +95,10 @@ class MainMapViewModel @Inject constructor(
     private val _isSyncStatusError = MutableStateFlow(false)
     val isSyncStatusError: StateFlow<Boolean> = _isSyncStatusError.asStateFlow()
 
+    /** 메인 화면 스낵바용 단발성 동기화 알림 메시지 (이용 안내 시트 외부에서 소비) */
+    private val _syncNoticeMessage = MutableStateFlow<String?>(null)
+    val syncNoticeMessage: StateFlow<String?> = _syncNoticeMessage.asStateFlow()
+
     private val _bounds = MutableStateFlow(GeoBounds.JEONNAM_DEFAULT)
     private val _zoom = MutableStateFlow(JeonnamSigungu.DEFAULT_ZOOM)
     private val _lastCameraPosition = MutableStateFlow<CameraPositionState?>(null)
@@ -360,6 +364,7 @@ class MainMapViewModel @Inject constructor(
         cardIssuer,
         _userLocation,
         _onlyUngeocoded,
+        _sortOption,
     ) { arr ->
         @Suppress("UNCHECKED_CAST")
         SearchParams(
@@ -369,6 +374,7 @@ class MainMapViewModel @Inject constructor(
             issuer = arr[3] as CardIssuerFilter,
             loc = arr[4] as LatLngPoint?,
             onlyUngeocoded = arr[5] as Boolean,
+            sortOption = arr[6] as SortOption,
         )
     }.flatMapLatest { p ->
         repository.searchAllStores(
@@ -378,7 +384,7 @@ class MainMapViewModel @Inject constructor(
             cardIssuer = p.issuer,
             onlyBookmarked = false,
             limit = 200,
-            sortByDistance = p.loc != null,
+            sortByDistance = p.sortOption == SortOption.DISTANCE && p.loc != null,
             userLat = p.loc?.latitude,
             userLng = p.loc?.longitude,
             onlyUngeocoded = p.onlyUngeocoded,
@@ -400,6 +406,7 @@ class MainMapViewModel @Inject constructor(
         val issuer: CardIssuerFilter,
         val loc: LatLngPoint?,
         val onlyUngeocoded: Boolean,
+        val sortOption: SortOption,
     )
 
     private data class UngeocodedParams(
@@ -426,25 +433,42 @@ class MainMapViewModel @Inject constructor(
             val res = repository.syncFromRemote(force = force) { _syncProgress.value = it }
             when (res) {
                 is SyncResult.Updated -> {
-                    _syncStatusMessage.value = "최신 사용처 ${res.totalCount}곳 동기화 완료 (${res.version})"
+                    val msg = "최신 사용처 ${res.totalCount}곳 동기화 완료 (${res.version})"
+                    _syncStatusMessage.value = msg
+                    _syncNoticeMessage.value = msg
                     _isSyncStatusError.value = false
                 }
                 is SyncResult.UpToDate -> {
-                    if (force) _syncStatusMessage.value = "이미 최신 사용처 데이터입니다."
+                    if (force) {
+                        val msg = "이미 최신 사용처 데이터입니다."
+                        _syncStatusMessage.value = msg
+                        _syncNoticeMessage.value = msg
+                    }
                     _isSyncStatusError.value = false
                 }
                 is SyncResult.SkippedNotConfigured -> {
-                    if (force) _syncStatusMessage.value = "동기화 서버 URL이 설정되지 않아 내장 데이터를 사용 중입니다."
+                    if (force) {
+                        val msg = "동기화 서버 URL이 설정되지 않아 내장 데이터를 사용 중입니다."
+                        _syncStatusMessage.value = msg
+                        _syncNoticeMessage.value = msg
+                    }
                     _isSyncStatusError.value = false
                 }
                 is SyncResult.Failed -> {
                     _syncStatusMessage.value = res.message
+                    if (force) {
+                        _syncNoticeMessage.value = res.message
+                    }
                     _isSyncStatusError.value = true
                 }
                 is SyncResult.SeedLoaded -> Unit
             }
             _isSyncing.value = false
         }
+    }
+
+    fun consumeSyncNoticeMessage() {
+        _syncNoticeMessage.value = null
     }
 
     fun onCameraIdle(bounds: GeoBounds, zoom: Double, center: LatLngPoint? = null) {
@@ -488,6 +512,10 @@ class MainMapViewModel @Inject constructor(
 
     fun toggleOnlyBookmarked() {
         _onlyBookmarked.value = !_onlyBookmarked.value
+    }
+
+    fun setOnlyBookmarked(enabled: Boolean) {
+        _onlyBookmarked.value = enabled
     }
 
     fun toggleOnlyUngeocoded() {

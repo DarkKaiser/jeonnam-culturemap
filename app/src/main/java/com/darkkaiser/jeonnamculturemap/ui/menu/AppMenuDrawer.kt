@@ -9,11 +9,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -24,11 +27,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamculturemap.BuildConfig
 import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
 import com.darkkaiser.jeonnamculturemap.domain.model.ExternalMapPreference
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -37,11 +44,16 @@ fun AppMenuDrawer(
     cardIssuer: CardIssuerFilter,
     themeMode: AppThemeMode,
     externalMapPref: ExternalMapPreference,
+    syncVersion: String,
+    lastSyncedAtMillis: Long,
+    totalStoreCount: Int,
+    isSyncing: Boolean,
     onSelectCardIssuer: (CardIssuerFilter) -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
     onSelectExternalMap: (ExternalMapPreference) -> Unit,
     onOpenGuide: () -> Unit,
     onOpenBookmarks: () -> Unit,
+    onRequestSync: () -> Unit,
 ) {
     ModalDrawerSheet {
         Column(
@@ -76,6 +88,43 @@ fun AppMenuDrawer(
                 selected = false,
                 onClick = onOpenBookmarks,
                 icon = { Icon(Icons.Outlined.BookmarkBorder, contentDescription = null) },
+            )
+            val syncSubtitle = if (isSyncing) {
+                "최신 사용처 데이터 확인 중..."
+            } else {
+                val versionLabel = syncVersion.ifBlank { "내장 시드" }
+                val timeLabel = if (lastSyncedAtMillis > 0L) {
+                    SimpleDateFormat("MM.dd HH:mm", Locale.KOREA).format(Date(lastSyncedAtMillis))
+                } else {
+                    "미확인"
+                }
+                "$versionLabel · ${totalStoreCount}곳 · $timeLabel"
+            }
+            NavigationDrawerItem(
+                label = {
+                    Column {
+                        Text("사용처 데이터 동기화", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = syncSubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                selected = false,
+                onClick = { if (!isSyncing) onRequestSync() },
+                icon = {
+                    if (isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null)
+                    }
+                },
             )
 
             Spacer(modifier = Modifier.height(12.dp))

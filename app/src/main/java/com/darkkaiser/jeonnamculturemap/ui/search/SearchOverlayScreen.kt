@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -33,8 +34,10 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.SearchOff
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -44,6 +47,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,6 +72,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
+import com.darkkaiser.jeonnamculturemap.domain.model.SortOption
 import com.darkkaiser.jeonnamculturemap.domain.model.Store
 import com.darkkaiser.jeonnamculturemap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamculturemap.ui.common.StoreRowItem
@@ -75,10 +83,13 @@ import kotlinx.coroutines.launch
 fun SearchOverlayScreen(
     query: String,
     cardIssuer: CardIssuerFilter,
+    defaultCardIssuer: CardIssuerFilter,
     selectedSigungu: String?,
     selectedCategories: Set<StoreCategory>,
     onlyUngeocoded: Boolean,
     ungeocodedCount: Int,
+    sortOption: SortOption,
+    hasUserLocation: Boolean,
     recentSearches: List<String>,
     results: List<Store>,
     storeNotes: Map<String, String>,
@@ -89,13 +100,15 @@ fun SearchOverlayScreen(
     onToggleCategory: (StoreCategory) -> Unit,
     onClearCategories: () -> Unit,
     onToggleOnlyUngeocoded: () -> Unit,
+    onChangeSortOption: (SortOption) -> Unit,
+    onRequestLocation: () -> Unit,
     onResetFilters: () -> Unit,
     onSelectRecent: (String) -> Unit,
     onDeleteRecent: (String) -> Unit,
     onClearRecent: () -> Unit,
     onSelectStore: (Store) -> Unit,
     onViewResultsOnMap: () -> Unit,
-    onToggleBookmark: (String) -> Unit,
+    onToggleBookmark: (String, ((Boolean) -> Unit)?) -> Unit,
     onClose: () -> Unit,
 ) {
     BackHandler(onBack = onClose)
@@ -104,6 +117,7 @@ fun SearchOverlayScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val showScrollToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
 
@@ -118,17 +132,42 @@ fun SearchOverlayScreen(
         }
     }
 
-    LaunchedEffect(query, cardIssuer, selectedSigungu, selectedCategories, onlyUngeocoded) {
+    LaunchedEffect(query, cardIssuer, selectedSigungu, selectedCategories, onlyUngeocoded, sortOption) {
         if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
             listState.scrollToItem(0)
         }
     }
 
+    val hasCardIssuerOverride = cardIssuer != defaultCardIssuer
     val hasActiveExtraFilters =
-        selectedSigungu != null || selectedCategories.isNotEmpty() || onlyUngeocoded
-    val hasAnyFilterOrQuery =
-        query.isNotBlank() || cardIssuer != CardIssuerFilter.ALL || hasActiveExtraFilters
+        selectedSigungu != null || selectedCategories.isNotEmpty() || onlyUngeocoded || hasCardIssuerOverride
+    val hasAnyFilterOrQuery = query.isNotBlank() || hasActiveExtraFilters
     val hasMappedResults = remember(results) { results.any { it.hasLocation } }
+    val showRecentSection = query.isBlank() && recentSearches.isNotEmpty()
+    val deferResultsHeaderBelowRecent = showRecentSection && !hasAnyFilterOrQuery
+
+    fun handleBookmarkToggle(store: Store) {
+        onToggleBookmark(store.id) { nowBookmarked ->
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                if (nowBookmarked) {
+                    snackbarHostState.showSnackbar(
+                        message = "즐겨찾기에 추가했습니다.",
+                        duration = SnackbarDuration.Short,
+                    )
+                } else {
+                    val result = snackbarHostState.showSnackbar(
+                        message = "'${store.name}' 즐겨찾기를 해제했습니다.",
+                        actionLabel = "실행 취소",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        onToggleBookmark(store.id, null)
+                    }
+                }
+            }
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -269,52 +308,34 @@ fun SearchOverlayScreen(
                 }
             }
 
-            val showRecentSection = query.isBlank() && recentSearches.isNotEmpty()
-
-            // 결과 요약 헤더 + 지도에서 결과 보기
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                val countLabel = if (results.size >= 200) {
-                    "검색 결과 상위 200곳 표시"
-                } else {
-                    "검색 결과 ${results.size}곳"
-                }
-                Text(
-                    text = countLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(vertical = 6.dp),
+            // 결과 요약 헤더 + 정렬 전환 + 지도에서 결과 보기
+            // 초기 화면(검색어·추가 필터 없음)에 최근 검색어가 있으면 최근 검색어 아래에 헤더를 배치
+            if (!deferResultsHeaderBelowRecent) {
+                SearchResultsSummaryHeader(
+                    resultCount = results.size,
+                    isInitialBrowse = !hasAnyFilterOrQuery,
+                    onlyUngeocoded = onlyUngeocoded,
+                    showViewOnMap = hasMappedResults && hasAnyFilterOrQuery,
+                    sortOption = sortOption,
+                    onToggleSort = {
+                        val next = if (sortOption == SortOption.DISTANCE) SortOption.NAME else SortOption.DISTANCE
+                        onChangeSortOption(next)
+                    },
+                    onViewResultsOnMap = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                        onViewResultsOnMap()
+                    },
                 )
-                if (onlyUngeocoded) {
-                    Text(
-                        text = "지도 미표시 매장",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(end = 8.dp),
-                    )
-                } else if (hasMappedResults && hasAnyFilterOrQuery) {
-                    TextButton(
-                        onClick = {
+
+                if (sortOption == SortOption.DISTANCE && !hasUserLocation && results.isNotEmpty() && !onlyUngeocoded) {
+                    SearchLocationPromptBanner(
+                        onRequestLocation = {
                             keyboardController?.hide()
                             focusManager.clearFocus()
-                            onViewResultsOnMap()
+                            onRequestLocation()
                         },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Map,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("지도에서 보기", style = MaterialTheme.typography.labelLarge)
-                    }
+                    )
                 }
             }
 
@@ -427,6 +448,32 @@ fun SearchOverlayScreen(
                         item(key = "recent_divider") {
                             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         }
+                        if (deferResultsHeaderBelowRecent) {
+                            item(key = "deferred_results_header") {
+                                SearchResultsSummaryHeader(
+                                    resultCount = results.size,
+                                    isInitialBrowse = true,
+                                    onlyUngeocoded = onlyUngeocoded,
+                                    showViewOnMap = false,
+                                    sortOption = sortOption,
+                                    onToggleSort = {
+                                        val next = if (sortOption == SortOption.DISTANCE) SortOption.NAME else SortOption.DISTANCE
+                                        onChangeSortOption(next)
+                                    },
+                                    onViewResultsOnMap = {},
+                                )
+                                if (sortOption == SortOption.DISTANCE && !hasUserLocation && results.isNotEmpty() && !onlyUngeocoded) {
+                                    SearchLocationPromptBanner(
+                                        onRequestLocation = {
+                                            keyboardController?.hide()
+                                            focusManager.clearFocus()
+                                            onRequestLocation()
+                                        },
+                                    )
+                                }
+                                HorizontalDivider()
+                            }
+                        }
                     }
 
                     if (results.isEmpty()) {
@@ -467,7 +514,7 @@ fun SearchOverlayScreen(
                                     keyboardController?.hide()
                                     onSelectStore(store)
                                 },
-                                onToggleBookmark = { onToggleBookmark(store.id) },
+                                onToggleBookmark = { handleBookmarkToggle(store) },
                             )
                             HorizontalDivider()
                         }
@@ -486,7 +533,126 @@ fun SearchOverlayScreen(
                             Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "맨 위로 이동")
                         }
                     }
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResultsSummaryHeader(
+    resultCount: Int,
+    isInitialBrowse: Boolean,
+    onlyUngeocoded: Boolean,
+    showViewOnMap: Boolean,
+    sortOption: SortOption,
+    onToggleSort: () -> Unit,
+    onViewResultsOnMap: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        val countLabel = when {
+            isInitialBrowse && resultCount >= 200 -> "전체 사용처 (상위 200곳)"
+            isInitialBrowse -> "전체 사용처 ${resultCount}곳"
+            resultCount >= 200 -> "검색 결과 상위 200곳"
+            else -> "검색 결과 ${resultCount}곳"
+        }
+        Text(
+            text = countLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 6.dp),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (!onlyUngeocoded && resultCount > 1) {
+                TextButton(
+                    onClick = onToggleSort,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SwapVert,
+                        contentDescription = "정렬 변경",
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(sortOption.label, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            if (onlyUngeocoded) {
+                Text(
+                    text = "지도 미표시 매장",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            } else if (showViewOnMap) {
+                TextButton(
+                    onClick = onViewResultsOnMap,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Map,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("지도 보기", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchLocationPromptBanner(
+    onRequestLocation: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.MyLocation,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "내 위치를 켜면 가까운 순으로 정렬됩니다.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onRequestLocation) {
+                Text("내 위치 켜기")
             }
         }
     }
