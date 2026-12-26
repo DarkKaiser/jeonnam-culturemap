@@ -1,0 +1,9 @@
+# Android SDK 경로 (Android Studio가 자동 생성)
+# sdk.dir=C\:\\Users\\<username>\\AppData\\Local\\Android\\Sdk
+
+# 카카오 디벨로퍼스 네이티브 앱 키 (카카오맵 SDK v2 활성화 및 패키지 com.darkkaiser.jeonnamculturemap 등록 필요)
+KAKAO_NATIVE_APP_KEY=
+
+# 라즈베리파이 데이터 서버 manifest.json HTTPS URL
+# 예: https://culturemap.darkkaiser.com/manifest.json
+DATA_MANIFEST_URL=

@@ -1,0 +1,148 @@
+"""관리자 HTTP 서버(인증/CSRF/업로드/배포) 및 공개 번들 HTTP 서버(ETag/304/503) 통합 테스트."""
+
+import threading
+from pathlib import Path
+
+import requests
+
+from pipeline.admin_auth import AdminAuthConfig, AdminAuthenticator, hash_password
+from pipeline.admin_server import AdminHTTPServer
+from pipeline.geocoder import NoOpGeocoderClient, StoreGeocoder
+from pipeline.server import CultureMapPublicServer
+from pipeline.store_db import CultureStoreDB
+
+
+def test_admin_and_public_servers_e2e(tmp_path: Path):
+    db = CultureStoreDB(tmp_path / "history" / "culturemap.db")
+    public_dir = tmp_path / "public"
+    log_dir = tmp_path / "logs"
+    public_dir.mkdir(parents=True)
+    log_dir.mkdir(parents=True)
+    (log_dir / "jeonnam-culturemap-server.log").write_text(
+        "2026-12-26 18:00:00 [INFO] test: 서버 기동\n", encoding="utf-8"
+    )
+
+    pw_hash = hash_password("test-secret-pw", iterations=10_000)
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password_hash=pw_hash, max_failed_attempts=3)
+    )
+    geocoder = StoreGeocoder(NoOpGeocoderClient())
+
+    admin_srv = AdminHTTPServer(
+        ("127.0.0.1", 0),
+        db=db,
+        geocoder=geocoder,
+        public_dir=public_dir,
+        log_dir=log_dir,
+        authenticator=auth,
+        build_meta={"appVersion": "test"},
+        notify_on_publish=False,
+    )
+    pub_srv = CultureMapPublicServer(
+        ("127.0.0.1", 0),
+        public_dir=public_dir,
+        build_meta={"appVersion": "test"},
+    )
+    t_admin = threading.Thread(target=admin_srv.serve_forever, daemon=True)
+    t_pub = threading.Thread(target=pub_srv.serve_forever, daemon=True)
+    t_admin.start()
+    t_pub.start()
+
+    admin_url = f"http://127.0.0.1:{admin_srv.server_address[1]}"
+    pub_url = f"http://127.0.0.1:{pub_srv.server_address[1]}"
+
+    try:
+        sess = requests.Session()
+        sess.trust_env = False
+
+        # 1. 배포 전 공개 서버는 503, /health는 200(bundleReady=False)
+        h0 = sess.get(f"{pub_url}/health", timeout=5)
+        assert h0.status_code == 200
+        assert h0.json()["bundleReady"] is False
+        assert sess.get(f"{pub_url}/manifest.json", timeout=5).status_code == 503
+
+        # 2. 미인증 관리자 API 차단
+        assert sess.get(f"{admin_url}/api/status", timeout=5).status_code == 401
+
+        # 3. 관리자 로그인
+        login_res = sess.post(
+            f"{admin_url}/api/login",
+            json={"username": "admin", "password": "test-secret-pw"},
+            timeout=5,
+        )
+        assert login_res.status_code == 200
+        csrf = login_res.json()["csrfToken"]
+
+        # CSRF 없이 POST 차단
+        assert sess.post(f"{admin_url}/api/publish", timeout=5).status_code == 403
+
+        # 4. CSV 멀티파트 업로드 미리보기 -> 동기 커밋
+        csv_bytes = (
+            "시군,상호명,업종,주소,전화번호\n"
+            "순천시,순천 중앙서점,서점,전남 순천시 중앙로 10,061-744-1111\n"
+        ).encode("utf-8-sig")
+        prev_res = sess.post(
+            f"{admin_url}/api/uploads/preview",
+            headers={"X-CSRF-Token": csrf},
+            files={"file": ("suncheon.csv", csv_bytes, "text/csv")},
+            data={"cardScope": "GWANGJU_BANK", "mergeMode": "upsert"},
+            timeout=5,
+        )
+        assert prev_res.status_code == 200
+        preview_token = prev_res.json()["previewToken"]
+        assert prev_res.json()["plan"]["addedCount"] == 1
+
+        commit_res = sess.post(
+            f"{admin_url}/api/uploads/commit",
+            headers={"X-CSRF-Token": csrf},
+            json={"previewToken": preview_token, "synchronous": True, "publishAfter": False},
+            timeout=5,
+        )
+        assert commit_res.status_code == 200
+        assert commit_res.json()["job"]["lastResult"]["addedCount"] == 1
+
+        # 미배포 변경 카운트 확인
+        st_res = sess.get(f"{admin_url}/api/status", timeout=5).json()
+        assert st_res["stats"]["pendingChangesCount"] >= 1
+
+        # 5. 정책·공지 수정 후 앱 번들 배포
+        pol_res = sess.put(
+            f"{admin_url}/api/policy",
+            headers={"X-CSRF-Token": csrf},
+            json={"noticeBanner": "테스트 공지"},
+            timeout=5,
+        )
+        assert pol_res.status_code == 200
+
+        pub_res = sess.post(
+            f"{admin_url}/api/publish",
+            headers={"X-CSRF-Token": csrf},
+            timeout=5,
+        )
+        assert pub_res.status_code == 200
+        assert pub_res.json()["manifest"]["totalCount"] == 1
+
+        # 6. 공개 서버에서 manifest.json, stores.json.gz 및 ETag 304 확인
+        m1 = sess.get(f"{pub_url}/manifest.json", timeout=5)
+        assert m1.status_code == 200
+        assert m1.json()["policyInfo"]["noticeBanner"] == "테스트 공지"
+        etag = m1.headers["ETag"]
+        m2 = sess.get(
+            f"{pub_url}/manifest.json", headers={"If-None-Match": etag}, timeout=5
+        )
+        assert m2.status_code == 304
+
+        gz_res = sess.get(f"{pub_url}/stores.json.gz", timeout=5)
+        assert gz_res.status_code == 200
+        assert len(gz_res.content) > 20
+
+        # 7. 로그 조회 및 경로 탐색 차단 확인
+        logs_res = sess.get(f"{admin_url}/api/logs", timeout=5)
+        assert logs_res.status_code == 200
+        assert len(logs_res.json()["lines"]) == 1
+        assert sess.get(f"{admin_url}/api/logs/download?file=../secret.env", timeout=5).status_code == 404
+    finally:
+        admin_srv.shutdown()
+        admin_srv.server_close()
+        pub_srv.shutdown()
+        pub_srv.server_close()

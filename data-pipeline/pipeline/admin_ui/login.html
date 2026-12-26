@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>전남청년 문화복지맵 — 관리자 로그인</title>
+  <script src="/static/theme-init.js"></script>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="login-body">
+  <main class="login-card">
+    <div class="login-brand">
+      <img src="/static/logo.svg" alt="로고" class="brand-logo">
+      <div>
+        <h1>전남청년 문화복지맵</h1>
+        <p class="muted">내부 전용 사용처 관리·배포 대시보드</p>
+      </div>
+    </div>
+    <form id="loginForm" class="stack-md">
+      <label class="field">
+        <span>관리자 아이디</span>
+        <input type="text" id="username" autocomplete="username" required>
+      </label>
+      <label class="field">
+        <span>비밀번호</span>
+        <input type="password" id="password" autocomplete="current-password" required>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="rememberUser">
+        <span>아이디 저장</span>
+      </label>
+      <div id="loginError" class="alert alert-error hidden"></div>
+      <button type="submit" id="loginBtn" class="btn btn-primary btn-full">로그인</button>
+    </form>
+  </main>
+  <script src="/static/login.js"></script>
+</body>
+</html>

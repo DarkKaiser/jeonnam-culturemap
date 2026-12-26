@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>전남청년 문화복지맵 — 관리자 대시보드</title>
+  <script src="/static/theme-init.js"></script>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <img src="/static/logo.svg" alt="로고" class="brand-logo">
+      <div>
+        <div class="topbar-title">전남청년 문화복지맵 관리자</div>
+        <div class="muted" id="topMetaText">데이터 로딩 중...</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="pendingBadge" class="badge badge-neutral">미배포 변경 0건</span>
+      <button id="publishBtn" class="btn btn-primary">앱 번들 배포</button>
+      <button id="notifyTestBtn" class="btn">알림 테스트</button>
+      <button id="themeToggleBtn" class="btn">테마 전환</button>
+      <button id="logoutBtn" class="btn">로그아웃</button>
+    </div>
+  </header>
+
+  <section class="kpi-strip">
+    <div class="kpi-card">
+      <div class="kpi-label">등록 사용처</div>
+      <div class="kpi-value" id="kpiActive">-</div>
+      <div class="kpi-sub" id="kpiCardsSub">광주 - · 농협 - · 공통 -</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">지오코딩 성공률</div>
+      <div class="kpi-value" id="kpiGeoRate">-</div>
+      <div class="kpi-sub" id="kpiGeoSub">성공 - · 실패 - · 수동 -</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">현재 앱 배포 버전</div>
+      <div class="kpi-value" id="kpiVersion" style="font-size:16px;">미배포</div>
+      <div class="kpi-sub" id="kpiPublishedAt">-</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">수동편집 보호 / 삭제</div>
+      <div class="kpi-value" id="kpiProtected">-</div>
+      <div class="kpi-sub" id="kpiDeletedSub">삭제 매장 -곳</div>
+    </div>
+  </section>
+
+  <section id="jobBanner" class="job-banner hidden">
+    <div class="row-wrap" style="justify-content:space-between;">
+      <strong id="jobPhaseText">작업 진행 중...</strong>
+      <span id="jobProgressText">0 / 0</span>
+    </div>
+    <div class="progress-track">
+      <div id="jobProgressFill" class="progress-fill" style="width:0%;"></div>
+    </div>
+  </section>
+
+  <nav class="tabs" id="mainTabs">
+    <button class="tab-btn active" data-tab="upload">1. 엑셀 업로드 & 이력</button>
+    <button class="tab-btn" data-tab="stores">2. 사용처 관리</button>
+    <button class="tab-btn" data-tab="failures">3. 지오코딩 실패</button>
+    <button class="tab-btn" data-tab="policy">4. 정책·공지 설정</button>
+    <button class="tab-btn" data-tab="logs">5. 서버 로그</button>
+  </nav>
+
+  <main class="main-wrap">
+    <!-- 탭 1: 엑셀 업로드 & 이력 -->
+    <section id="tab-upload" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">시·군청 가맹점 엑셀 / CSV 업로드</h2>
+          <span class="muted">지원 형식: .xlsx, .xls, .csv (최대 20MB · 자동 헤더 탐지 및 중복 병합)</span>
+        </div>
+
+        <div class="grid-3" style="margin-bottom:14px;">
+          <label class="field">
+            <span>파일 카드사 구분</span>
+            <select id="upCardScope">
+              <option value="GWANGJU_BANK">광주은행 (시 지역 발급)</option>
+              <option value="NH_CARD">농협카드 (군 지역 발급)</option>
+              <option value="BOTH" selected>공통 (광주은행·농협 모두)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>반영 모드</span>
+            <select id="upMergeMode">
+              <option value="upsert" selected>누적 병합 (기존 유지 + 신규/카드사 병합)</option>
+              <option value="scoped_sync">선택 범위 동기화 (범위 내 누락 매장 카드사 해제/폐업 정리)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>동기화 시·군 범위 (선택 범위 동기화 시)</span>
+            <select id="upSigunguScope">
+              <option value="FILE_SIGUNGU" selected>파일에 포함된 시·군만</option>
+              <option value="ALL_JEONNAM">전남 22개 시·군 전체</option>
+              <option value="SELECTED_SIGUNGU">특정 시·군 직접 선택</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>기본 시·군 힌트 (엑셀에 시·군 컬럼 없을 때)</span>
+            <select id="upDefaultSigungu">
+              <option value="">자동 판별 (주소 기준)</option>
+            </select>
+          </label>
+          <label class="field hidden" id="upSelectedSigunguWrap">
+            <span>동기화 대상 시·군 선택</span>
+            <select id="upSelectedSigungu"></select>
+          </label>
+          <label class="field">
+            <span>출처 메모 (선택)</span>
+            <input type="text" id="upSourceNote" placeholder="예: 2026 상반기 순천시청 공지">
+          </label>
+        </div>
+
+        <div class="row-wrap" style="margin-bottom:14px;">
+          <label class="checkbox-row">
+            <input type="checkbox" id="upExcludeOutside" checked>
+            <span>전남 관외 주소 자동 제외 (광주광역시 등)</span>
+          </label>
+        </div>
+
+        <div id="dropzone" class="dropzone">
+          <input type="file" id="uploadFileInput" accept=".xlsx,.xls,.csv" class="hidden">
+          <div style="font-size:15px; font-weight:700; margin-bottom:6px;">엑셀(.xlsx/.xls) 또는 CSV 파일을 끌어다 놓거나 클릭하세요</div>
+          <div class="muted" id="selectedFileLabel">파일을 선택하면 DB에 반영하기 전에 미리보기(Dry-Run) 결과를 먼저 보여줍니다.</div>
+        </div>
+      </div>
+
+      <!-- Dry-Run 미리보기 카드 -->
+      <div id="previewCard" class="card hidden">
+        <div class="card-header">
+          <h2 class="card-title">업로드 미리보기 (Dry-Run) — <span id="prevFilename"></span></h2>
+          <div class="row-wrap">
+            <button id="recalcPreviewBtn" class="btn">매핑/옵션 재계산</button>
+            <button id="cancelPreviewBtn" class="btn">취소</button>
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-bottom:14px;">
+          <label class="field">
+            <span>시트 선택</span>
+            <select id="prevSheetSelect"></select>
+          </label>
+          <label class="field">
+            <span>헤더 행 번호 (0부터 시작)</span>
+            <input type="number" id="prevHeaderRow" min="0" value="0">
+          </label>
+          <label class="field">
+            <span>파싱 행 요약</span>
+            <input type="text" id="prevRowSummary" readonly>
+          </label>
+        </div>
+
+        <div class="grid-3" id="colMappingGrid" style="margin-bottom:16px;"></div>
+
+        <div class="kpi-strip" style="padding:0; margin-bottom:16px;" id="previewKpis"></div>
+
+        <div class="table-wrap" style="margin-bottom:16px;">
+          <table>
+            <thead>
+              <tr>
+                <th>예정 작업</th>
+                <th>시·군</th>
+                <th>상호명</th>
+                <th>대표업종 (원본)</th>
+                <th>소재지</th>
+                <th>지원 카드사</th>
+                <th>사유</th>
+              </tr>
+            </thead>
+            <tbody id="previewSampleBody"></tbody>
+          </table>
+        </div>
+
+        <div class="row-wrap" style="justify-content:space-between;">
+          <label class="checkbox-row">
+            <input type="checkbox" id="commitPublishAfter">
+            <span>반영·지오코딩 완료 후 즉시 앱 번들 배포</span>
+          </label>
+          <button id="commitUploadBtn" class="btn btn-primary">DB 반영 및 지오코딩 실행</button>
+        </div>
+      </div>
+
+      <!-- 업로드/배포 이력 -->
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">업로드 및 배포 이력</h2>
+          <button id="refreshRunsBtn" class="btn btn-sm">새로고침</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>구분</th>
+                <th>파일/작업명</th>
+                <th>카드사 / 모드</th>
+                <th>신규</th>
+                <th>수정</th>
+                <th>카드병합</th>
+                <th>삭제</th>
+                <th>완료 시각</th>
+                <th>상세</th>
+              </tr>
+            </thead>
+            <tbody id="runsTableBody"></tbody>
+          </table>
+        </div>
+        <div id="runChangesBox" class="hidden" style="margin-top:16px;">
+          <div class="card-header">
+            <h3 class="card-title" id="runChangesTitle">회차 변동 내역</h3>
+            <button id="closeRunChangesBtn" class="btn btn-sm">닫기</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>변동</th>
+                  <th>시·군</th>
+                  <th>상호명</th>
+                  <th>소재지</th>
+                  <th>카드사</th>
+                  <th>상세</th>
+                </tr>
+              </thead>
+              <tbody id="runChangesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 탭 2: 사용처 관리 -->
+    <section id="tab-stores" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">전체 사용처 관리</h2>
+          <div class="row-wrap">
+            <button id="openAddStoreBtn" class="btn btn-primary">+ 사용처 직접 추가</button>
+            <button id="exportCsvBtn" class="btn">CSV 다운로드</button>
+            <button id="exportXlsxBtn" class="btn">Excel(.xlsx) 다운로드</button>
+          </div>
+        </div>
+        <div class="grid-3" style="margin-bottom:12px;">
+          <input type="text" id="stQuery" placeholder="상호명·주소·원본업종·전화번호 검색">
+          <select id="stSigungu"><option value="">전체 시·군</option></select>
+          <select id="stCategory"><option value="">전체 8개 업종</option></select>
+          <select id="stCardType">
+            <option value="">전체 카드사</option>
+            <option value="GWANGJU_BANK">광주은행 가능</option>
+            <option value="NH_CARD">농협카드 가능</option>
+            <option value="BOTH">공통 (광주·농협 모두)</option>
+            <option value="GWANGJU_ONLY">광주은행 전용</option>
+            <option value="NH_ONLY">농협카드 전용</option>
+          </select>
+          <select id="stStatus">
+            <option value="active" selected>등록 (Active)</option>
+            <option value="deleted">삭제 (Deleted)</option>
+            <option value="all">전체 상태</option>
+          </select>
+          <select id="stGeocode">
+            <option value="">지오코딩 전체</option>
+            <option value="success">변환 성공</option>
+            <option value="manual">수동 지정 좌표</option>
+            <option value="failed">위치 미확인(실패)</option>
+          </select>
+        </div>
+        <div class="row-wrap" style="margin-bottom:12px;">
+          <button id="stSearchBtn" class="btn btn-primary btn-sm">검색</button>
+          <button id="stResetBtn" class="btn btn-sm">필터 초기화</button>
+          <span class="muted" id="stTotalLabel">총 0건</span>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>시·군</th>
+                <th>상호명</th>
+                <th>대표업종</th>
+                <th>지원 카드사</th>
+                <th>소재지</th>
+                <th>위치</th>
+                <th>상태</th>
+              </tr>
+            </thead>
+            <tbody id="storesTableBody"></tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <div class="row-wrap">
+            <button id="stPrevBtn" class="btn btn-sm">이전</button>
+            <span id="stPageInfo" class="muted">1 / 1</span>
+            <button id="stNextBtn" class="btn btn-sm">다음</button>
+          </div>
+          <select id="stPageSize" style="width:auto;">
+            <option value="30">30개씩</option>
+            <option value="50" selected>50개씩</option>
+            <option value="100">100개씩</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- 탭 3: 지오코딩 실패 -->
+    <section id="tab-failures" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">지오코딩 실패 추적</h2>
+          <div class="row-wrap">
+            <button id="batchRegeocodeBtn" class="btn btn-primary">선택 항목 일괄 재시도 (최대 50건)</button>
+            <button id="refreshFailuresBtn" class="btn">새로고침</button>
+          </div>
+        </div>
+        <div class="row-wrap" id="failureReasonChips" style="margin-bottom:12px;"></div>
+        <div class="grid-3" style="margin-bottom:12px;">
+          <input type="text" id="flQuery" placeholder="상호명·주소 검색">
+          <select id="flSigungu"><option value="">전체 시·군</option></select>
+          <button id="flSearchBtn" class="btn btn-primary">조회</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th><input type="checkbox" id="flSelectAll"></th>
+                <th>시·군</th>
+                <th>상호명</th>
+                <th>소재지</th>
+                <th>실패 사유</th>
+                <th>시도 쿼리</th>
+              </tr>
+            </thead>
+            <tbody id="failuresTableBody"></tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <div class="row-wrap">
+            <button id="flPrevBtn" class="btn btn-sm">이전</button>
+            <span id="flPageInfo" class="muted">1 / 1</span>
+            <button id="flNextBtn" class="btn btn-sm">다음</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 탭 4: 정책·공지 설정 -->
+    <section id="tab-policy" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">정부24 신청 안내 및 원격 공지 설정 (manifest.json 반영)</h2>
+          <span class="muted">저장 후 상단 [앱 번들 배포]를 실행하면 앱 업데이트 없이 즉시 반영됩니다.</span>
+        </div>
+        <form id="policyForm" class="stack-md">
+          <div class="grid-2">
+            <label class="field">
+              <span>사업 연도</span>
+              <input type="number" id="polYear" min="2024" max="2040" required>
+            </label>
+            <label class="field">
+              <span>연간 지원금 문구</span>
+              <input type="text" id="polAmount" placeholder="예: 연간 25만 원" required>
+            </label>
+            <label class="field">
+              <span>포인트 사용 마감일 (D-Day 기준)</span>
+              <input type="date" id="polDeadline" required>
+            </label>
+            <label class="field">
+              <span>신청 기간 안내 문구</span>
+              <input type="text" id="polPeriod" placeholder="예: 시·군별 상반기/하반기 공고 기간 확인">
+            </label>
+          </div>
+          <label class="field">
+            <span>앱 상단 공지 배너 (비워두면 배너 숨김)</span>
+            <input type="text" id="polBanner" placeholder="예: 2026년 하반기 신청 접수 중! 정부24에서 확인하세요.">
+          </label>
+          <div class="grid-2">
+            <label class="field">
+              <span>정부24 공식 안내 URL</span>
+              <input type="url" id="polGov24" required>
+            </label>
+            <label class="field">
+              <span>광주은행 홈페이지 URL (시 지역)</span>
+              <input type="url" id="polGjUrl" required>
+            </label>
+            <label class="field">
+              <span>광주은행 고객센터 전화번호</span>
+              <input type="text" id="polGjPhone">
+            </label>
+            <label class="field">
+              <span>NH농협카드 홈페이지 URL (군 지역)</span>
+              <input type="url" id="polNhUrl" required>
+            </label>
+            <label class="field">
+              <span>NH농협카드 고객센터 전화번호</span>
+              <input type="text" id="polNhPhone">
+            </label>
+          </div>
+          <div class="row-wrap">
+            <button type="submit" class="btn btn-primary">정책·공지 저장</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- 탭 5: 서버 로그 -->
+    <section id="tab-logs" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">서버 로그</h2>
+          <div class="row-wrap">
+            <select id="logFileSelect" style="width:auto;"></select>
+            <select id="logLevelSelect" style="width:auto;">
+              <option value="ALL">전체 레벨</option>
+              <option value="WARN+">WARN 이상</option>
+              <option value="ERROR">ERROR만</option>
+            </select>
+            <input type="text" id="logKeyword" placeholder="키워드 필터" style="width:180px;">
+            <label class="checkbox-row">
+              <input type="checkbox" id="logAutoFollow">
+              <span>실시간 추적(3초)</span>
+            </label>
+            <button id="logRefreshBtn" class="btn btn-sm">새로고침</button>
+            <button id="logDownloadBtn" class="btn btn-sm">다운로드</button>
+          </div>
+        </div>
+        <pre id="logViewer" class="log-viewer">로그를 불러오는 중...</pre>
+      </div>
+    </section>
+  </main>
+
+  <!-- 우측 슬라이드 상세/편집 드로어 -->
+  <div id="drawerOverlay" class="overlay hidden">
+    <aside class="drawer">
+      <div class="card-header" style="margin-bottom:0;">
+        <h3 class="card-title" id="drTitle">사용처 상세</h3>
+        <button id="drCloseBtn" class="btn btn-sm">닫기</button>
+      </div>
+      <div class="muted" id="drSubMeta"></div>
+
+      <form id="drEditForm" class="stack-sm">
+        <label class="field"><span>상호명</span><input type="text" id="drName" required></label>
+        <div class="grid-2">
+          <label class="field"><span>시·군</span><select id="drSigungu"></select></label>
+          <label class="field"><span>대표 업종</span><select id="drCategory"></select></label>
+        </div>
+        <label class="field"><span>원본 업종명</span><input type="text" id="drRawCategory"></label>
+        <label class="field"><span>소재지 (주소)</span><input type="text" id="drAddress"></label>
+        <div class="grid-2">
+          <label class="field"><span>전화번호</span><input type="text" id="drPhone"></label>
+          <label class="field"><span>사업자등록번호</span><input type="text" id="drBizNo"></label>
+        </div>
+        <div class="row-wrap">
+          <label class="checkbox-row"><input type="checkbox" id="drGj"><span>광주은행 (시)</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="drNh"><span>농협카드 (군)</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="drLocked"><span>수동편집 보호</span></label>
+        </div>
+        <div class="row-wrap">
+          <button type="submit" class="btn btn-primary btn-sm">기본 정보 저장</button>
+          <button type="button" id="drDeleteRestoreBtn" class="btn btn-danger btn-sm">삭제</button>
+        </div>
+      </form>
+
+      <hr style="border:none; border-top:1px solid var(--border); width:100%;">
+
+      <div class="stack-sm">
+        <strong>위치 / 좌표 보정</strong>
+        <div class="muted" id="drGeoInfo"></div>
+        <div class="grid-2">
+          <label class="field"><span>위도 (Latitude)</span><input type="number" step="0.0000001" id="drLat"></label>
+          <label class="field"><span>경도 (Longitude)</span><input type="number" step="0.0000001" id="drLng"></label>
+        </div>
+        <label class="field"><span>좌표 보정 메모</span><input type="text" id="drCoordMemo" placeholder="예: 카카오맵 확인 보정"></label>
+        <div class="row-wrap">
+          <button type="button" id="drSaveCoordBtn" class="btn btn-accent btn-sm">수동 좌표 저장</button>
+          <button type="button" id="drClearCoordBtn" class="btn btn-sm">수동 좌표 해제</button>
+          <button type="button" id="drRegeocodeBtn" class="btn btn-sm">단건 재지오코딩</button>
+          <a id="drKakaoMapLink" href="#" target="_blank" rel="noopener" class="btn btn-sm" style="text-decoration:none;">카카오맵 확인</a>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 사용처 직접 추가 모달 -->
+  <div id="addStoreOverlay" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="card-header">
+        <h3 class="card-title">사용처 직접 추가</h3>
+        <button id="closeAddModalBtn" class="btn btn-sm">닫기</button>
+      </div>
+      <form id="addStoreForm" class="stack-sm">
+        <label class="field"><span>상호명 *</span><input type="text" id="addName" required></label>
+        <div class="grid-2">
+          <label class="field"><span>시·군</span><select id="addSigungu"></select></label>
+          <label class="field"><span>대표 업종</span><select id="addCategory"></select></label>
+        </div>
+        <label class="field"><span>원본 업종명</span><input type="text" id="addRawCategory" placeholder="예: 영화관, 헬스클럽"></label>
+        <label class="field"><span>소재지 (주소) *</span><input type="text" id="addAddress" required placeholder="예: 전라남도 순천시 장명로 30"></label>
+        <div class="grid-2">
+          <label class="field"><span>전화번호</span><input type="text" id="addPhone"></label>
+          <label class="field"><span>사업자등록번호</span><input type="text" id="addBizNo"></label>
+        </div>
+        <div class="grid-2">
+          <label class="field"><span>수동 위도 (선택)</span><input type="number" step="0.0000001" id="addLat"></label>
+          <label class="field"><span>수동 경도 (선택)</span><input type="number" step="0.0000001" id="addLng"></label>
+        </div>
+        <div class="row-wrap">
+          <label class="checkbox-row"><input type="checkbox" id="addGj" checked><span>광주은행</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="addNh" checked><span>농협카드</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="addLocked" checked><span>수동편집 보호</span></label>
+        </div>
+        <div class="row-wrap" style="justify-content:flex-end; margin-top:8px;">
+          <button type="submit" class="btn btn-primary">등록</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,98 @@
+[
+  {
+    "id": "seed00000001",
+    "name": "CGV 순천",
+    "category": "CULTURE_ARTS",
+    "rawCategory": "영화관",
+    "sigungu": "순천시",
+    "address": "전라남도 순천시 장명로 30",
+    "phone": "1544-1122",
+    "cardTypes": ["GWANGJU_BANK", "NH_CARD"],
+    "latitude": 34.9506,
+    "longitude": 127.4872
+  },
+  {
+    "id": "seed00000002",
+    "name": "여수 메가박스 웅천",
+    "category": "CULTURE_ARTS",
+    "rawCategory": "영화관",
+    "sigungu": "여수시",
+    "address": "전라남도 여수시 웅천북로 33",
+    "phone": "1544-0070",
+    "cardTypes": ["GWANGJU_BANK", "NH_CARD"],
+    "latitude": 34.7495,
+    "longitude": 127.6701
+  },
+  {
+    "id": "seed00000003",
+    "name": "목포 한솔문고",
+    "category": "BOOK_STATIONERY",
+    "rawCategory": "서점",
+    "sigungu": "목포시",
+    "address": "전라남도 목포시 백년대로 350",
+    "phone": "061-284-1234",
+    "cardTypes": ["GWANGJU_BANK", "NH_CARD"],
+    "latitude": 34.8085,
+    "longitude": 126.4281
+  },
+  {
+    "id": "seed00000004",
+    "name": "나주 빛가람 피트니스",
+    "category": "SPORTS_FITNESS",
+    "rawCategory": "헬스클럽",
+    "sigungu": "나주시",
+    "address": "전라남도 나주시 빛가람로 740",
+    "phone": "061-337-0011",
+    "cardTypes": ["GWANGJU_BANK"],
+    "latitude": 35.0209,
+    "longitude": 126.7875
+  },
+  {
+    "id": "seed00000005",
+    "name": "광양 중마 어학원",
+    "category": "ACADEMY_EDU",
+    "rawCategory": "외국어학원",
+    "sigungu": "광양시",
+    "address": "전라남도 광양시 중마중앙로 120",
+    "phone": "061-792-0022",
+    "cardTypes": ["GWANGJU_BANK"],
+    "latitude": 34.9389,
+    "longitude": 127.6948
+  },
+  {
+    "id": "seed00000006",
+    "name": "무안 남악 스포츠용품",
+    "category": "HOBBY_GOODS",
+    "rawCategory": "스포츠용품점",
+    "sigungu": "무안군",
+    "address": "전라남도 무안군 삼향읍 남악3로 82",
+    "phone": "061-285-0033",
+    "cardTypes": ["GWANGJU_BANK", "NH_CARD"],
+    "latitude": 34.8124,
+    "longitude": 126.4638
+  },
+  {
+    "id": "seed00000007",
+    "name": "담양 죽녹원 한옥스테이",
+    "category": "ACCOMMODATION",
+    "rawCategory": "숙박업",
+    "sigungu": "담양군",
+    "address": "전라남도 담양군 담양읍 죽녹원로 119",
+    "phone": "061-381-0044",
+    "cardTypes": ["NH_CARD"],
+    "latitude": 35.3264,
+    "longitude": 126.9845
+  },
+  {
+    "id": "seed00000008",
+    "name": "해남 두륜산 케이블카",
+    "category": "TOUR_LEISURE",
+    "rawCategory": "관광·레저",
+    "sigungu": "해남군",
+    "address": "전라남도 해남군 삼산면 대흥사길 88-45",
+    "phone": "061-534-8992",
+    "cardTypes": ["GWANGJU_BANK", "NH_CARD"],
+    "latitude": 34.4812,
+    "longitude": 126.6095
+  }
+]

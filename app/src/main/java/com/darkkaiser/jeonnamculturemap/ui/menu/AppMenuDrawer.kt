@@ -1,0 +1,120 @@
+package com.darkkaiser.jeonnamculturemap.ui.menu
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.darkkaiser.jeonnamculturemap.BuildConfig
+import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
+import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
+import com.darkkaiser.jeonnamculturemap.domain.model.ExternalMapPreference
+
+@Composable
+fun AppMenuDrawer(
+    bookmarkCount: Int,
+    cardIssuer: CardIssuerFilter,
+    themeMode: AppThemeMode,
+    externalMapPref: ExternalMapPreference,
+    onSelectCardIssuer: (CardIssuerFilter) -> Unit,
+    onSelectTheme: (AppThemeMode) -> Unit,
+    onSelectExternalMap: (ExternalMapPreference) -> Unit,
+    onOpenGuide: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+) {
+    ModalDrawerSheet {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+        ) {
+            Text(
+                text = "전남청년 문화복지맵",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "v${BuildConfig.VERSION_NAME} · 전남 22개 시·군 사용처 안내",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider()
+            Spacer(modifier = Modifier.height(8.dp))
+
+            NavigationDrawerItem(
+                label = { Text("문화복지카드 이용·신청 안내 (정부24)") },
+                selected = false,
+                onClick = onOpenGuide,
+                icon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+            )
+            NavigationDrawerItem(
+                label = { Text("즐겨찾기 ($bookmarkCount)") },
+                selected = false,
+                onClick = onOpenBookmarks,
+                icon = { Icon(Icons.Outlined.BookmarkBorder, contentDescription = null) },
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text("내 발급 카드사 기본 필터", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CardIssuerFilter.entries.forEach { issuer ->
+                    FilterChip(
+                        selected = cardIssuer == issuer,
+                        onClick = { onSelectCardIssuer(issuer) },
+                        label = { Text(issuer.shortLabel) },
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Text("화면 테마", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AppThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = themeMode == mode,
+                        onClick = { onSelectTheme(mode) },
+                        label = { Text(mode.label) },
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Text("길찾기 기본 지도 앱", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ExternalMapPreference.entries.forEach { pref ->
+                    FilterChip(
+                        selected = externalMapPref == pref,
+                        onClick = { onSelectExternalMap(pref) },
+                        label = { Text(pref.label) },
+                    )
+                }
+            }
+        }
+    }
+}

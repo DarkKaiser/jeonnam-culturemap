@@ -1,0 +1,4 @@
+-keepattributes *Annotation*
+-keep class com.darkkaiser.jeonnamculturemap.data.sync.** { *; }
+-keep class com.kakao.vectormap.** { *; }
+-dontwarn com.kakao.vectormap.**

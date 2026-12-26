@@ -1,0 +1,461 @@
+package com.darkkaiser.jeonnamculturemap.ui.main
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.darkkaiser.jeonnamculturemap.data.preferences.AppPreferencesStore
+import com.darkkaiser.jeonnamculturemap.data.sync.SyncMetadata
+import com.darkkaiser.jeonnamculturemap.data.sync.SyncProgress
+import com.darkkaiser.jeonnamculturemap.data.sync.SyncResult
+import com.darkkaiser.jeonnamculturemap.domain.model.AppThemeMode
+import com.darkkaiser.jeonnamculturemap.domain.model.CardIssuerFilter
+import com.darkkaiser.jeonnamculturemap.domain.model.DatasetStats
+import com.darkkaiser.jeonnamculturemap.domain.model.ExternalMapPreference
+import com.darkkaiser.jeonnamculturemap.domain.model.GeoBounds
+import com.darkkaiser.jeonnamculturemap.domain.model.JeonnamSigungu
+import com.darkkaiser.jeonnamculturemap.domain.model.LatLngPoint
+import com.darkkaiser.jeonnamculturemap.domain.model.MapDisplayMode
+import com.darkkaiser.jeonnamculturemap.domain.model.MapVisualStyle
+import com.darkkaiser.jeonnamculturemap.domain.model.PolicyInfo
+import com.darkkaiser.jeonnamculturemap.domain.model.SameLocationGroup
+import com.darkkaiser.jeonnamculturemap.domain.model.SigunguAggregate
+import com.darkkaiser.jeonnamculturemap.domain.model.SortOption
+import com.darkkaiser.jeonnamculturemap.domain.model.Store
+import com.darkkaiser.jeonnamculturemap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamculturemap.domain.repository.StoreRepository
+import com.darkkaiser.jeonnamculturemap.domain.util.ClusterItem
+import com.darkkaiser.jeonnamculturemap.domain.util.DistanceCalculator
+import com.darkkaiser.jeonnamculturemap.domain.util.StoreClusterer
+import com.darkkaiser.jeonnamculturemap.domain.util.ZoomDisplayPolicy
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+
+data class CameraMoveCommand(
+    val id: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val zoom: Double,
+)
+
+data class ZoomStepCommand(
+    val id: Long,
+    val delta: Int,
+)
+
+private data class MapFilterState(
+    val bounds: GeoBounds,
+    val query: String,
+    val categories: Set<StoreCategory>,
+    val sigungu: String?,
+    val cardIssuer: CardIssuerFilter,
+    val onlyBookmarked: Boolean,
+)
+
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class MainMapViewModel @Inject constructor(
+    private val repository: StoreRepository,
+    private val prefs: AppPreferencesStore,
+) : ViewModel() {
+
+    private val commandIdGen = AtomicLong(1L)
+
+    private val _isInitialReady = MutableStateFlow(false)
+    val isInitialReady: StateFlow<Boolean> = _isInitialReady.asStateFlow()
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _syncProgress = MutableStateFlow(SyncProgress())
+    val syncProgress: StateFlow<SyncProgress> = _syncProgress.asStateFlow()
+
+    private val _syncStatusMessage = MutableStateFlow<String?>(null)
+    val syncStatusMessage: StateFlow<String?> = _syncStatusMessage.asStateFlow()
+
+    private val _isSyncStatusError = MutableStateFlow(false)
+    val isSyncStatusError: StateFlow<Boolean> = _isSyncStatusError.asStateFlow()
+
+    private val _bounds = MutableStateFlow(GeoBounds.JEONNAM_DEFAULT)
+    private val _zoom = MutableStateFlow(JeonnamSigungu.DEFAULT_ZOOM)
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _selectedCategories = MutableStateFlow<Set<StoreCategory>>(emptySet())
+    val selectedCategories: StateFlow<Set<StoreCategory>> = _selectedCategories.asStateFlow()
+
+    private val _selectedSigungu = MutableStateFlow<String?>(null)
+    val selectedSigungu: StateFlow<String?> = _selectedSigungu.asStateFlow()
+
+    private val _onlyBookmarked = MutableStateFlow(false)
+    val onlyBookmarked: StateFlow<Boolean> = _onlyBookmarked.asStateFlow()
+
+    private val _sortOption = MutableStateFlow(SortOption.DISTANCE)
+    val sortOption: StateFlow<SortOption> = _sortOption.asStateFlow()
+
+    private val _userLocation = MutableStateFlow<LatLngPoint?>(null)
+    val userLocation: StateFlow<LatLngPoint?> = _userLocation.asStateFlow()
+
+    private val _selectedStore = MutableStateFlow<Store?>(null)
+    val selectedStore: StateFlow<Store?> = _selectedStore.asStateFlow()
+
+    private val _selectedBuildingGroup = MutableStateFlow<SameLocationGroup?>(null)
+    val selectedBuildingGroup: StateFlow<SameLocationGroup?> = _selectedBuildingGroup.asStateFlow()
+
+    private val _pendingCameraCommand = MutableStateFlow<CameraMoveCommand?>(null)
+    val pendingCameraCommand: StateFlow<CameraMoveCommand?> = _pendingCameraCommand.asStateFlow()
+
+    private val _pendingZoomCommand = MutableStateFlow<ZoomStepCommand?>(null)
+    val pendingZoomCommand: StateFlow<ZoomStepCommand?> = _pendingZoomCommand.asStateFlow()
+
+    val cardIssuer: StateFlow<CardIssuerFilter> = prefs.cardIssuerFilterFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        CardIssuerFilter.ALL,
+    )
+
+    val themeMode: StateFlow<AppThemeMode> = prefs.themeModeFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        AppThemeMode.SYSTEM,
+    )
+
+    val externalMapPreference: StateFlow<ExternalMapPreference> = prefs.externalMapPreferenceFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        ExternalMapPreference.BOTH,
+    )
+
+    val mapVisualStyle: StateFlow<MapVisualStyle> = prefs.mapVisualStyleFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        MapVisualStyle.NORMAL,
+    )
+
+    val datasetStats: StateFlow<DatasetStats> = repository.observeDatasetStats().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        DatasetStats(),
+    )
+
+    val syncMetadata: StateFlow<SyncMetadata> = repository.observeSyncMetadata().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        SyncMetadata(),
+    )
+
+    val policyInfo: StateFlow<PolicyInfo> = repository.observePolicyInfo().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        PolicyInfo(),
+    )
+
+    val bookmarkedStores: StateFlow<List<Store>> = repository.observeBookmarkedStores().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList(),
+    )
+
+    val bookmarkCount: StateFlow<Int> = repository.observeBookmarkCount().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        0,
+    )
+
+    val storeNotes: StateFlow<Map<String, String>> = repository.observeStoreNotes().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyMap(),
+    )
+
+    val recentSearches: StateFlow<List<String>> = repository.observeRecentSearches().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList(),
+    )
+
+    private val debouncedFilter = combine(
+        _bounds.debounce(250),
+        _searchQuery.debounce(150),
+        _selectedCategories,
+        _selectedSigungu,
+        cardIssuer,
+        _onlyBookmarked,
+    ) { arr ->
+        @Suppress("UNCHECKED_CAST")
+        MapFilterState(
+            bounds = arr[0] as GeoBounds,
+            query = arr[1] as String,
+            categories = arr[2] as Set<StoreCategory>,
+            sigungu = arr[3] as String?,
+            cardIssuer = arr[4] as CardIssuerFilter,
+            onlyBookmarked = arr[5] as Boolean,
+        )
+    }
+
+    val storesInBounds: StateFlow<List<Store>> = combine(
+        debouncedFilter.flatMapLatest { f ->
+            repository.observeStoresInBounds(
+                bounds = f.bounds,
+                query = f.query,
+                categories = f.categories,
+                sigungu = f.sigungu,
+                cardIssuer = f.cardIssuer,
+                onlyBookmarked = f.onlyBookmarked,
+            )
+        },
+        _userLocation,
+        _sortOption,
+    ) { stores, loc, sort ->
+        val withDist = if (loc != null) {
+            stores.map { s ->
+                val d = if (s.latitude != null && s.longitude != null) {
+                    DistanceCalculator.distanceMeters(loc.latitude, loc.longitude, s.latitude, s.longitude)
+                } else {
+                    null
+                }
+                s.copy(distanceMeters = d)
+            }
+        } else {
+            stores
+        }
+        when (sort) {
+            SortOption.DISTANCE -> withDist.sortedWith(
+                compareBy<Store> { it.distanceMeters ?: Double.MAX_VALUE }.thenBy { it.name },
+            )
+            SortOption.NAME -> withDist.sortedBy { it.name }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val sigunguCounts: StateFlow<List<SigunguAggregate>> = debouncedFilter.flatMapLatest { f ->
+        repository.observeSigunguCounts(
+            bounds = GeoBounds.JEONNAM_DEFAULT,
+            query = f.query,
+            categories = f.categories,
+            sigungu = f.sigungu,
+            cardIssuer = f.cardIssuer,
+            onlyBookmarked = f.onlyBookmarked,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val displayMode: StateFlow<MapDisplayMode> = combine(_zoom, storesInBounds) { z, list ->
+        ZoomDisplayPolicy.resolve(z, list.size)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MapDisplayMode.INDIVIDUAL_PIN)
+
+    val coordinateGroups: StateFlow<List<SameLocationGroup>> = storesInBounds.map { list ->
+        StoreClusterer.groupSameLocations(list)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val clusterItems: StateFlow<List<ClusterItem>> = combine(storesInBounds, _zoom, displayMode) { list, z, mode ->
+        if (mode == MapDisplayMode.CLUSTER) StoreClusterer.cluster(list, z) else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val searchResults: StateFlow<List<Store>> = combine(
+        _searchQuery.debounce(150),
+        _selectedCategories,
+        _selectedSigungu,
+        cardIssuer,
+        _userLocation,
+    ) { q, cats, sg, issuer, loc ->
+        SearchParams(q, cats, sg, issuer, loc)
+    }.flatMapLatest { p ->
+        repository.searchAllStores(
+            query = p.query,
+            categories = p.categories,
+            sigungu = p.sigungu,
+            cardIssuer = p.issuer,
+            onlyBookmarked = false,
+            limit = 200,
+            sortByDistance = p.loc != null,
+            userLat = p.loc?.latitude,
+            userLng = p.loc?.longitude,
+        ).map { list ->
+            if (p.loc == null) list
+            else list.map { s ->
+                val d = if (s.latitude != null && s.longitude != null) {
+                    DistanceCalculator.distanceMeters(p.loc.latitude, p.loc.longitude, s.latitude, s.longitude)
+                } else null
+                s.copy(distanceMeters = d)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private data class SearchParams(
+        val query: String,
+        val categories: Set<StoreCategory>,
+        val sigungu: String?,
+        val issuer: CardIssuerFilter,
+        val loc: LatLngPoint?,
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.ensureSeedLoaded { _syncProgress.value = it }
+            _isInitialReady.value = true
+            requestRemoteSync(force = false)
+        }
+    }
+
+    fun requestRemoteSync(force: Boolean = true) {
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            _syncStatusMessage.value = null
+            _isSyncStatusError.value = false
+            val res = repository.syncFromRemote(force = force) { _syncProgress.value = it }
+            when (res) {
+                is SyncResult.Updated -> {
+                    _syncStatusMessage.value = "최신 사용처 ${res.totalCount}곳 동기화 완료 (${res.version})"
+                    _isSyncStatusError.value = false
+                }
+                is SyncResult.UpToDate -> {
+                    if (force) _syncStatusMessage.value = "이미 최신 사용처 데이터입니다."
+                    _isSyncStatusError.value = false
+                }
+                is SyncResult.SkippedNotConfigured -> {
+                    if (force) _syncStatusMessage.value = "동기화 서버 URL이 설정되지 않아 내장 데이터를 사용 중입니다."
+                    _isSyncStatusError.value = false
+                }
+                is SyncResult.Failed -> {
+                    _syncStatusMessage.value = res.message
+                    _isSyncStatusError.value = true
+                }
+                is SyncResult.SeedLoaded -> Unit
+            }
+            _isSyncing.value = false
+        }
+    }
+
+    fun onCameraIdle(bounds: GeoBounds, zoom: Double) {
+        _bounds.value = bounds
+        _zoom.value = zoom
+    }
+
+    fun onSearchQueryChange(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun commitSearchQuery(query: String) {
+        _searchQuery.value = query
+        viewModelScope.launch { repository.recordRecentSearch(query) }
+    }
+
+    fun deleteRecentSearch(query: String) {
+        viewModelScope.launch { repository.deleteRecentSearch(query) }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch { repository.clearRecentSearches() }
+    }
+
+    fun toggleCategory(category: StoreCategory) {
+        val next = _selectedCategories.value.toMutableSet()
+        if (!next.add(category)) next.remove(category)
+        _selectedCategories.value = next
+    }
+
+    fun selectSingleCategory(category: StoreCategory) {
+        _selectedCategories.value = setOf(category)
+    }
+
+    fun clearCategories() {
+        _selectedCategories.value = emptySet()
+    }
+
+    fun selectSigungu(sigungu: String?) {
+        _selectedSigungu.value = sigungu
+        if (sigungu != null) {
+            JeonnamSigungu.findByName(sigungu)?.let { reg ->
+                if (reg.centerLat != null && reg.centerLng != null) {
+                    moveCameraTo(reg.centerLat, reg.centerLng, reg.defaultZoom)
+                }
+            }
+        }
+    }
+
+    fun selectCardIssuer(filter: CardIssuerFilter) {
+        viewModelScope.launch { prefs.setCardIssuerFilter(filter) }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch { prefs.setThemeMode(mode) }
+    }
+
+    fun setExternalMapPreference(pref: ExternalMapPreference) {
+        viewModelScope.launch { prefs.setExternalMapPreference(pref) }
+    }
+
+    fun toggleMapVisualStyle() {
+        val next = if (mapVisualStyle.value == MapVisualStyle.NORMAL) {
+            MapVisualStyle.SKYVIEW
+        } else {
+            MapVisualStyle.NORMAL
+        }
+        viewModelScope.launch { prefs.setMapVisualStyle(next) }
+    }
+
+    fun setSortOption(option: SortOption) {
+        _sortOption.value = option
+    }
+
+    fun updateUserLocation(lat: Double, lng: Double, moveCamera: Boolean = false) {
+        _userLocation.value = LatLngPoint(lat, lng)
+        if (moveCamera) moveCameraTo(lat, lng, 15.0)
+    }
+
+    fun selectStore(store: Store?, moveCamera: Boolean = false) {
+        _selectedStore.value = store
+        if (store != null && moveCamera && store.latitude != null && store.longitude != null) {
+            moveCameraTo(store.latitude, store.longitude, 16.0)
+        }
+    }
+
+    fun selectBuildingGroup(group: SameLocationGroup?) {
+        _selectedBuildingGroup.value = group
+    }
+
+    fun toggleBookmark(storeId: String) {
+        viewModelScope.launch {
+            val nowBookmarked = repository.toggleBookmark(storeId)
+            _selectedStore.value?.let { cur ->
+                if (cur.id == storeId) _selectedStore.value = cur.copy(isBookmarked = nowBookmarked)
+            }
+        }
+    }
+
+    fun saveStoreNote(storeId: String, note: String) {
+        viewModelScope.launch { repository.saveStoreNote(storeId, note) }
+    }
+
+    fun moveCameraTo(lat: Double, lng: Double, zoom: Double = 14.0) {
+        _pendingCameraCommand.value = CameraMoveCommand(
+            id = commandIdGen.getAndIncrement(),
+            latitude = lat,
+            longitude = lng,
+            zoom = zoom,
+        )
+    }
+
+    fun consumeCameraCommand(id: Long) {
+        if (_pendingCameraCommand.value?.id == id) _pendingCameraCommand.value = null
+    }
+
+    fun stepZoom(delta: Int) {
+        _pendingZoomCommand.value = ZoomStepCommand(commandIdGen.getAndIncrement(), delta)
+    }
+
+    fun consumeZoomCommand(id: Long) {
+        if (_pendingZoomCommand.value?.id == id) _pendingZoomCommand.value = null
+    }
+}
