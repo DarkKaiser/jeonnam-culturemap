@@ -760,6 +760,44 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, res)
             return
 
+        if path == "/api/geocode-failures/export":
+            if not self._require_auth():
+                return
+            fmt = (qs.get("format", ["csv"])[0] or "csv").lower()
+            filters = {
+                "reason_code": qs.get("reasonCode", [""])[0],
+                "sigungu": qs.get("sigungu", [""])[0],
+                "q": qs.get("q", [""])[0],
+            }
+            ts = datetime.now(KST).strftime("%Y%m%d_%H%M%S")
+            if fmt == "xlsx":
+                data = self.server.db.export_geocode_failures_xlsx(**filters)
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    data,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    extra_headers=[
+                        (
+                            "Content-Disposition",
+                            f'attachment; filename="jeonnam_culture_geocode_failures_{ts}.xlsx"',
+                        )
+                    ],
+                )
+            else:
+                data = self.server.db.export_geocode_failures_csv(**filters)
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    data,
+                    "text/csv; charset=utf-8",
+                    extra_headers=[
+                        (
+                            "Content-Disposition",
+                            f'attachment; filename="jeonnam_culture_geocode_failures_{ts}.csv"',
+                        )
+                    ],
+                )
+            return
+
         if path == "/api/geocode-failures":
             if not self._require_auth():
                 return
@@ -1138,7 +1176,14 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         if m_coord:
             if not self._require_auth(check_csrf=True):
                 return
-            updated = self.server.db.clear_manual_coordinate(unquote(m_coord.group(1)))
+            try:
+                updated = self.server.db.clear_manual_coordinate(unquote(m_coord.group(1)))
+            except ValueError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "no_manual_coordinate", "message": str(exc)},
+                )
+                return
             if updated is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "store_not_found"})
                 return
@@ -1269,11 +1314,13 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         tail_lines = max(50, min(2000, int(qs.get("lines", ["300"])[0] or 300)))
 
         lines_out: list[str] = []
+        total_matched = 0
         if target_name:
             target = self._safe_log_path(target_name)
             if target is not None:
                 raw_text = target.read_text(encoding="utf-8", errors="replace")
-                all_lines = raw_text.splitlines()[-tail_lines:]
+                all_lines = raw_text.splitlines()
+                matched_lines: list[str] = []
                 keep_cur = True
                 for line in all_lines:
                     m = _LOG_LEVEL_LINE_RE.match(line)
@@ -1289,7 +1336,9 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                         continue
                     if keyword and keyword not in line.lower():
                         continue
-                    lines_out.append(line)
+                    matched_lines.append(line)
+                total_matched = len(matched_lines)
+                lines_out = matched_lines[-tail_lines:]
 
         self._send_json(
             HTTPStatus.OK,
@@ -1297,6 +1346,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 "files": files_info,
                 "selectedFile": target_name,
                 "lines": lines_out,
+                "totalMatched": total_matched,
             },
         )
 

@@ -343,6 +343,11 @@ input[type="text"], input[type="password"], input[type="number"], input[type="da
   flex-direction: column;
   gap: 10px;
 }
+.conn-banner {
+  width: calc(100% - 48px);
+  max-width: 1432px;
+  margin: 12px auto 0;
+}
 .job-result-head {
   display: flex;
   align-items: center;
@@ -466,6 +471,47 @@ thead th.sortable:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cell-sub {
+  font-size: 11px;
+  color: var(--muted);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+}
+.page-jump-input {
+  width: 64px !important;
+  padding: 4px 6px !important;
+  text-align: center;
+  font-size: 12px !important;
+  font-variant-numeric: tabular-nums;
+}
+.attempted-queries-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+.attempted-query-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attempted-query-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
 }
 tbody tr.clickable { cursor: pointer; }
 tbody tr.clickable:hover { background: var(--surface-alt); }

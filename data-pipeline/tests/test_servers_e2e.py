@@ -19,7 +19,9 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
     public_dir.mkdir(parents=True)
     log_dir.mkdir(parents=True)
     (log_dir / "jeonnam-culturemap-server.log").write_text(
-        "2026-12-26 18:00:00 [INFO] test: 서버 기동\n", encoding="utf-8"
+        "2026-12-26 17:59:00 [ERROR] test: 과거 오류 로그\n"
+        + "".join(f"2026-12-26 18:00:{i:02d} [INFO] test: 일반 로그 {i}\n" for i in range(60)),
+        encoding="utf-8",
     )
 
     pw_hash = hash_password("test-secret-pw", iterations=10_000)
@@ -140,10 +142,15 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert gz_res.status_code == 200
         assert len(gz_res.content) > 20
 
-        # 7. 로그 조회 및 경로 탐색 차단 확인
-        logs_res = sess.get(f"{admin_url}/api/logs", timeout=5)
+        # 7. 로그 조회 (필터 먼저 적용 후 tail_lines 반환) 및 경로 탐색 차단 확인
+        logs_res = sess.get(f"{admin_url}/api/logs?lines=50", timeout=5)
         assert logs_res.status_code == 200
-        assert len(logs_res.json()["lines"]) == 1
+        assert len(logs_res.json()["lines"]) == 50
+        err_logs_res = sess.get(f"{admin_url}/api/logs?level=ERROR&lines=50", timeout=5)
+        assert err_logs_res.status_code == 200
+        assert len(err_logs_res.json()["lines"]) == 1
+        assert "과거 오류 로그" in err_logs_res.json()["lines"][0]
+        assert err_logs_res.json()["totalMatched"] == 1
         assert sess.get(f"{admin_url}/api/logs/download?file=../secret.env", timeout=5).status_code == 404
 
         # 8. 수동편집 보호 필터(true/1), 정렬, 일괄 처리 API 및 일괄 재지오코딩 실패 리포트 확인
@@ -192,6 +199,22 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert len(last_result["failedItems"]) == 1
         assert last_result["failedItems"][0]["storeId"] == store_id
         assert last_result["failedItems"][0]["name"] == "순천 중앙서점"
+
+        # 9. 매장 상세의 attemptedQueries 포함, 수동 좌표 미존재 시 해제 400 방어, 지오코딩 실패 전용 내보내기 검증
+        detail_store = sess.get(f"{admin_url}/api/stores/{store_id}", timeout=5).json()["store"]
+        assert isinstance(detail_store["attemptedQueries"], list)
+        assert sess.delete(
+            f"{admin_url}/api/stores/{store_id}/coordinates",
+            headers={"X-CSRF-Token": csrf},
+            timeout=5,
+        ).status_code == 400
+
+        fl_csv_res = sess.get(f"{admin_url}/api/geocode-failures/export?format=csv", timeout=5)
+        assert fl_csv_res.status_code == 200
+        assert "실패사유" in fl_csv_res.content.decode("utf-8-sig")
+        fl_xlsx_res = sess.get(f"{admin_url}/api/geocode-failures/export?format=xlsx", timeout=5)
+        assert fl_xlsx_res.status_code == 200
+        assert len(fl_xlsx_res.content) > 1000
     finally:
         admin_srv.shutdown()
         admin_srv.server_close()

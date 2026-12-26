@@ -388,6 +388,11 @@ class CultureStoreDB:
             ).fetchone()
             if not exists:
                 return None
+            mc_exists = conn.execute(
+                "SELECT 1 FROM manual_coordinates WHERE store_id = ?", (store_id,)
+            ).fetchone()
+            if not mc_exists:
+                raise ValueError("수동으로 지정된 좌표가 없는 매장입니다.")
             conn.execute("DELETE FROM manual_coordinates WHERE store_id = ?", (store_id,))
             conn.execute(
                 """
@@ -419,8 +424,27 @@ class CultureStoreDB:
                 "SELECT latitude, longitude, memo FROM manual_coordinates WHERE store_id = ?",
                 (store_id,),
             ).fetchone()
+            gf_row = conn.execute(
+                """
+                SELECT attempted_queries FROM geocode_failures
+                WHERE store_id = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (store_id,),
+            ).fetchone()
         mc = (float(mc_row["latitude"]), float(mc_row["longitude"]), mc_row["memo"]) if mc_row else None
-        return _row_to_store_dict(row, mc)
+        store = _row_to_store_dict(row, mc)
+        attempted_queries: list[str] = []
+        if gf_row and gf_row["attempted_queries"]:
+            try:
+                parsed = json.loads(gf_row["attempted_queries"])
+                if isinstance(parsed, list):
+                    attempted_queries = [str(x) for x in parsed if str(x).strip()]
+            except json.JSONDecodeError:
+                attempted_queries = []
+        store["attemptedQueries"] = attempted_queries
+        return store
 
     def get_all_active_normalized_stores(self) -> list[NormalizedStore]:
         """배포 번들 생성용 active 매장 전체 목록을 반환한다."""
@@ -1128,19 +1152,13 @@ class CultureStoreDB:
             "totalPages": max(1, (int(total) + page_size - 1) // page_size),
         }
 
-    def list_geocode_failures(
+    def _build_geocode_failure_where(
         self,
         *,
         reason_code: str = "",
         sigungu: str = "",
         q: str = "",
-        page: int = 1,
-        page_size: int = 50,
-    ) -> dict[str, Any]:
-        page = max(1, int(page))
-        page_size = max(1, min(200, int(page_size)))
-        offset = (page - 1) * page_size
-
+    ) -> tuple[str, list[Any]]:
         clauses = ["s.status = 'active'", "(s.latitude IS NULL OR s.longitude IS NULL)"]
         params: list[Any] = []
         if reason_code:
@@ -1155,7 +1173,25 @@ class CultureStoreDB:
                 "(s.name LIKE ? ESCAPE '\\' OR s.address LIKE ? ESCAPE '\\')"
             )
             params.extend([like, like])
-        where_sql = f"WHERE {' AND '.join(clauses)}"
+        return f"WHERE {' AND '.join(clauses)}", params
+
+    def list_geocode_failures(
+        self,
+        *,
+        reason_code: str = "",
+        sigungu: str = "",
+        q: str = "",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        page = max(1, int(page))
+        page_size = max(1, min(200, int(page_size)))
+        offset = (page - 1) * page_size
+        where_sql, params = self._build_geocode_failure_where(
+            reason_code=reason_code,
+            sigungu=sigungu,
+            q=q,
+        )
 
         with self._lock, self._connect() as conn:
             total = conn.execute(
@@ -1335,6 +1371,127 @@ class CultureStoreDB:
                     "Y" if r["is_manual_locked"] else "N",
                 ]
             )
+        out = io.BytesIO()
+        wb.save(out)
+        wb.close()
+        return out.getvalue()
+
+    def _query_geocode_failure_export_rows(
+        self,
+        *,
+        reason_code: str = "",
+        sigungu: str = "",
+        q: str = "",
+    ) -> list[list[object]]:
+        where_sql, params = self._build_geocode_failure_where(
+            reason_code=reason_code,
+            sigungu=sigungu,
+            q=q,
+        )
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT s.id, s.sigungu, s.name, s.category, s.address,
+                       s.geocode_fail_reason_code, s.geocode_fail_reason_detail,
+                       s.last_updated_at,
+                       (SELECT gf.attempted_queries FROM geocode_failures gf
+                        WHERE gf.store_id = s.id ORDER BY gf.id DESC LIMIT 1) AS attempted_queries
+                FROM stores_master s
+                {where_sql}
+                ORDER BY s.sigungu ASC, s.name ASC
+                """,
+                params,
+            ).fetchall()
+
+        out_rows: list[list[object]] = []
+        for r in rows:
+            rc = r["geocode_fail_reason_code"] or "pending"
+            reason_label = FAIL_REASON_LABELS.get(rc, "대기 중" if rc == "pending" else rc)
+            try:
+                queries = json.loads(r["attempted_queries"] or "[]")
+                if not isinstance(queries, list):
+                    queries = []
+            except json.JSONDecodeError:
+                queries = []
+            cat = CATEGORY_BY_CODE.get(r["category"])
+            out_rows.append(
+                [
+                    _sanitize_cell(r["id"]),
+                    _sanitize_cell(r["sigungu"]),
+                    _sanitize_cell(r["name"]),
+                    _sanitize_cell(cat.display_name if cat else r["category"]),
+                    _sanitize_cell(r["address"]),
+                    _sanitize_cell(reason_label),
+                    _sanitize_cell(r["geocode_fail_reason_detail"] or ""),
+                    _sanitize_cell(" / ".join(str(x) for x in queries)),
+                    _sanitize_cell(r["last_updated_at"] or ""),
+                ]
+            )
+        return out_rows
+
+    def export_geocode_failures_csv(
+        self,
+        *,
+        reason_code: str = "",
+        sigungu: str = "",
+        q: str = "",
+    ) -> bytes:
+        rows = self._query_geocode_failure_export_rows(
+            reason_code=reason_code,
+            sigungu=sigungu,
+            q=q,
+        )
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "ID",
+                "시군",
+                "상호명",
+                "대표업종",
+                "소재지",
+                "실패사유",
+                "실패상세",
+                "시도쿼리",
+                "최종수정일",
+            ]
+        )
+        for row in rows:
+            writer.writerow(row)
+        return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+    def export_geocode_failures_xlsx(
+        self,
+        *,
+        reason_code: str = "",
+        sigungu: str = "",
+        q: str = "",
+    ) -> bytes:
+        import openpyxl
+
+        rows = self._query_geocode_failure_export_rows(
+            reason_code=reason_code,
+            sigungu=sigungu,
+            q=q,
+        )
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "지오코딩_실패목록"
+        ws.append(
+            [
+                "ID",
+                "시군",
+                "상호명",
+                "대표업종",
+                "소재지",
+                "실패사유",
+                "실패상세",
+                "시도쿼리",
+                "최종수정일",
+            ]
+        )
+        for row in rows:
+            ws.append(row)
         out = io.BytesIO()
         wb.save(out)
         wb.close()

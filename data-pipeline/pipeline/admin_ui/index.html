@@ -25,6 +25,16 @@
     </div>
   </header>
 
+  <section id="connStatusBanner" class="conn-banner alert alert-error hidden" role="alert">
+    <div class="job-result-head">
+      <span id="connStatusText"></span>
+      <div class="row-wrap">
+        <a id="connReloginLink" href="/login" target="_blank" rel="noopener" class="btn btn-primary btn-sm hidden" style="text-decoration:none;">새 탭에서 로그인</a>
+        <button type="button" id="connRetryBtn" class="btn btn-sm">연결 다시 확인</button>
+      </div>
+    </div>
+  </section>
+
   <section class="kpi-strip">
     <div class="kpi-card kpi-clickable" id="kpiCardActive" role="button" tabindex="0" title="클릭하여 등록 사용처 목록 보기">
       <div class="kpi-label">등록 사용처</div>
@@ -164,6 +174,8 @@
           <div class="row-wrap" style="justify-content:space-between;">
             <span>동기화 대상 시·군 선택 (복수 선택 가능 · <strong id="upSelectedSigunguCount">0개</strong> 선택됨)</span>
             <div class="row-wrap">
+              <button type="button" id="upSelectCitiesBtn" class="btn btn-sm">시 5곳 (광주은행)</button>
+              <button type="button" id="upSelectCountiesBtn" class="btn btn-sm">군 17곳 (농협카드)</button>
               <button type="button" id="upSelectAllSigunguBtn" class="btn btn-sm">전체 선택</button>
               <button type="button" id="upClearSigunguBtn" class="btn btn-sm">선택 해제</button>
             </div>
@@ -239,6 +251,7 @@
         <div class="kpi-strip kpi-strip-inline" style="padding:0; margin-bottom:14px;" id="previewKpis"></div>
 
         <div id="prevTargetSigunguBar" class="alert alert-info hidden" style="margin-bottom:12px;"></div>
+        <div id="prevCardMismatchWarn" class="alert alert-warn hidden" style="margin-bottom:12px;"></div>
 
         <div class="row-wrap" style="justify-content:space-between; margin-bottom:8px;">
           <span class="muted" id="prevSampleMeta">변동 예정 샘플</span>
@@ -301,9 +314,12 @@
         </div>
         <div class="pagination">
           <div class="row-wrap">
+            <button id="runsFirstBtn" class="btn btn-sm" title="첫 페이지">«</button>
             <button id="runsPrevBtn" class="btn btn-sm">이전</button>
-            <span id="runsPageInfo" class="muted">1 / 1</span>
+            <input type="number" id="runsPageInput" class="page-jump-input" min="1" value="1" aria-label="이력 페이지 번호" title="페이지 번호 입력 후 Enter">
+            <span id="runsPageInfo" class="muted">/ 1</span>
             <button id="runsNextBtn" class="btn btn-sm">다음</button>
+            <button id="runsLastBtn" class="btn btn-sm" title="마지막 페이지">»</button>
           </div>
         </div>
         <div id="runChangesBox" class="hidden" style="margin-top:16px;">
@@ -393,14 +409,18 @@
             <button type="button" id="stBulkRestoreBtn" class="btn btn-accent btn-sm">일괄 복구</button>
             <button type="button" id="stBulkLockBtn" class="btn btn-sm">수동보호 켜기</button>
             <button type="button" id="stBulkUnlockBtn" class="btn btn-sm">수동보호 끄기</button>
-            <select id="stBulkCategorySelect" style="width:auto;"></select>
-            <button type="button" id="stBulkCategoryBtn" class="btn btn-sm">업종 일괄 변경</button>
+            <button type="button" id="stBulkRegeocodeBtn" class="btn btn-primary btn-sm">선택 일괄 재지오코딩</button>
+            <select id="stBulkCategorySelect" style="width:auto;">
+              <option value="">업종 선택...</option>
+            </select>
+            <button type="button" id="stBulkCategoryBtn" class="btn btn-sm" disabled>업종 일괄 변경</button>
             <select id="stBulkCardSelect" style="width:auto;">
+              <option value="">카드사 선택...</option>
               <option value="BOTH">공통 (광주·농협)</option>
               <option value="GWANGJU_BANK">광주은행 전용</option>
               <option value="NH_CARD">농협카드 전용</option>
             </select>
-            <button type="button" id="stBulkCardBtn" class="btn btn-sm">카드사 일괄 변경</button>
+            <button type="button" id="stBulkCardBtn" class="btn btn-sm" disabled>카드사 일괄 변경</button>
             <button type="button" id="stBulkClearBtn" class="btn btn-sm">선택 해제</button>
           </div>
         </div>
@@ -424,9 +444,12 @@
         </div>
         <div class="pagination">
           <div class="row-wrap">
+            <button id="stFirstBtn" class="btn btn-sm" title="첫 페이지">«</button>
             <button id="stPrevBtn" class="btn btn-sm">이전</button>
-            <span id="stPageInfo" class="muted">1 / 1</span>
+            <input type="number" id="stPageInput" class="page-jump-input" min="1" value="1" aria-label="사용처 페이지 번호" title="페이지 번호 입력 후 Enter">
+            <span id="stPageInfo" class="muted">/ 1</span>
             <button id="stNextBtn" class="btn btn-sm">다음</button>
+            <button id="stLastBtn" class="btn btn-sm" title="마지막 페이지">»</button>
           </div>
           <select id="stPageSize" style="width:auto;">
             <option value="30">30개씩</option>
@@ -444,6 +467,8 @@
           <h2 class="card-title">지오코딩 실패 추적</h2>
           <div class="row-wrap">
             <button id="batchRegeocodeBtn" class="btn btn-primary" disabled>선택 항목 일괄 재시도 (0건)</button>
+            <button id="flExportCsvBtn" class="btn">CSV 다운로드</button>
+            <button id="flExportXlsxBtn" class="btn">Excel(.xlsx) 다운로드</button>
             <button id="refreshFailuresBtn" class="btn">새로고침</button>
           </div>
         </div>
@@ -474,9 +499,12 @@
         </div>
         <div class="pagination">
           <div class="row-wrap">
+            <button id="flFirstBtn" class="btn btn-sm" title="첫 페이지">«</button>
             <button id="flPrevBtn" class="btn btn-sm">이전</button>
-            <span id="flPageInfo" class="muted">1 / 1</span>
+            <input type="number" id="flPageInput" class="page-jump-input" min="1" value="1" aria-label="지오코딩 실패 페이지 번호" title="페이지 번호 입력 후 Enter">
+            <span id="flPageInfo" class="muted">/ 1</span>
             <button id="flNextBtn" class="btn btn-sm">다음</button>
+            <button id="flLastBtn" class="btn btn-sm" title="마지막 페이지">»</button>
           </div>
         </div>
       </div>
@@ -604,7 +632,7 @@
   </main>
 
   <!-- 우측 슬라이드 상세/편집 드로어 -->
-  <div id="drawerOverlay" class="overlay hidden">
+  <div id="drawerOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="drTitle">
     <aside class="drawer">
       <div class="card-header" style="margin-bottom:0;">
         <div class="row-wrap">
@@ -655,14 +683,27 @@
       <hr style="border:none; border-top:1px solid var(--border); width:100%;">
 
       <form id="drCoordForm" class="stack-sm">
-        <strong>위치 / 좌표 보정</strong>
+        <div class="row-wrap" style="justify-content:space-between;">
+          <strong>위치 / 좌표 보정</strong>
+          <label class="checkbox-row" style="font-size:12px;" title="수동 좌표 저장 또는 단건 재지오코딩 성공 시 목록의 다음 매장을 자동으로 엽니다.">
+            <input type="checkbox" id="drAutoNext">
+            <span>좌표 확정 후 다음 매장으로 자동 이동</span>
+          </label>
+        </div>
         <div id="drAddressChangedAlert" class="alert alert-warn hidden">
           <div class="row-wrap" style="justify-content:space-between;">
             <span>주소가 변경되어 기존 좌표가 초기화되었습니다.</span>
             <button type="button" id="drQuickRegeocodeBtn" class="btn btn-primary btn-sm">지금 바로 재지오코딩</button>
           </div>
         </div>
+        <div id="drManualCoordKeepAlert" class="alert alert-warn hidden">
+          주소가 변경되었으나 <strong>기존 수동 지정 좌표</strong>가 유지되고 있습니다. 새 주소에 맞게 아래 좌표를 보정하거나 수동 좌표를 해제해 주세요.
+        </div>
         <div class="muted" id="drGeoInfo"></div>
+        <div id="drAttemptedQueriesBox" class="attempted-queries-box hidden">
+          <div class="muted" style="font-size:11px; margin-bottom:5px;">최근 지오코딩 시도 쿼리 (클릭하여 복사)</div>
+          <div id="drAttemptedQueriesList" class="row-wrap" style="gap:5px;"></div>
+        </div>
         <div class="grid-2">
           <label class="field"><span>위도 (Latitude)</span><input type="number" step="0.0000001" id="drLat" placeholder="34.9506 (위도, 경도 붙여넣기 지원)"></label>
           <label class="field"><span>경도 (Longitude)</span><input type="number" step="0.0000001" id="drLng" placeholder="127.4872"></label>

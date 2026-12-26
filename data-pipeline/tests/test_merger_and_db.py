@@ -198,3 +198,24 @@ def test_filters_sorting_bulk_and_destructive_preview(tmp_path: Path):
     assert commit_res["failedItemsTruncated"] is False
     assert commit_res["failedItems"][0]["storeId"]
     assert commit_res["failedItems"][0]["reasonLabel"]
+
+    # 6. 수동 좌표 미지정 매장에 clear_manual_coordinate 호출 시 ValueError 방어 검증
+    try:
+        db.clear_manual_coordinate(s_locked["id"])
+        assert False, "수동 좌표 없는 매장 해제 시 예외가 발생해야 합니다."
+    except ValueError:
+        pass
+
+    # 수동 좌표 등록 후 해제는 정상 동작
+    db.set_manual_coordinate(s_locked["id"], 34.9506, 127.4872, memo="테스트 좌표")
+    cleared = db.clear_manual_coordinate(s_locked["id"])
+    assert cleared is not None
+    assert cleared["isManualCoord"] is False
+    assert cleared["latitude"] is None
+
+    # 7. 지오코딩 실패 전용 CSV/XLSX 내보내기(실패 사유·시도 쿼리 포함) 검증
+    fl_csv = db.export_geocode_failures_csv()
+    assert "실패사유".encode("utf-8") in fl_csv
+    assert "시도쿼리".encode("utf-8") in fl_csv
+    fl_xlsx = db.export_geocode_failures_xlsx()
+    assert len(fl_xlsx) > 1000

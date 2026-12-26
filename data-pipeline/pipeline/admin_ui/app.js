@@ -22,7 +22,7 @@
   const state = {
     csrfToken: "",
     username: "",
-    meta: { sigunguList: [], categories: [] },
+    meta: { sigunguList: [], citySigungu: [], countySigungu: [], categories: [] },
     activeTab: "upload",
     previewToken: "",
     previewData: null,
@@ -57,6 +57,8 @@
     jobRunning: false,
     lastJobType: "",
     lastJobFailedItems: [],
+    connFailureCount: 0,
+    sessionExpired: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -374,21 +376,146 @@
     });
   });
 
+  function showConnBanner(mode, message) {
+    const banner = $("connStatusBanner");
+    const isAuth = mode === "auth";
+    banner.className = `conn-banner alert ${isAuth ? "alert-error" : "alert-warn"}`;
+    $("connStatusText").textContent = message;
+    $("connReloginLink").classList.toggle("hidden", !isAuth);
+    banner.classList.remove("hidden");
+  }
+
+  function hideConnBanner() {
+    $("connStatusBanner").classList.add("hidden");
+    $("connReloginLink").classList.add("hidden");
+  }
+
+  $("connRetryBtn").addEventListener("click", async () => {
+    await withBusy($("connRetryBtn"), "확인 중...", async () => {
+      const ok = await refreshStatus();
+      if (ok) {
+        showToast("서버 연결이 정상 복구되었습니다.", "success");
+        scheduleStatusPoll();
+      } else if (state.sessionExpired) {
+        showToast("아직 로그인이 필요합니다. 새 탭에서 로그인 후 다시 확인해 주세요.", "warn");
+      } else {
+        showToast("아직 서버에 연결할 수 없습니다.", "error");
+      }
+    });
+  });
+
   async function api(url, opts = {}) {
-    const headers = Object.assign({}, opts.headers || {});
-    if (opts.method && opts.method !== "GET" && state.csrfToken) {
+    const { redirectOn401 = true, ...fetchOpts } = opts;
+    const headers = Object.assign({}, fetchOpts.headers || {});
+    if (fetchOpts.method && fetchOpts.method !== "GET" && state.csrfToken) {
       headers["X-CSRF-Token"] = state.csrfToken;
     }
-    const resp = await fetch(url, Object.assign({}, opts, { headers }));
+    const resp = await fetch(url, Object.assign({}, fetchOpts, { headers }));
     if (resp.status === 401) {
-      window.location.href = "/login";
-      throw new Error("인증 만료");
+      if (redirectOn401) {
+        window.location.href = "/login";
+      }
+      const err = new Error("인증 만료");
+      err.status = 401;
+      throw err;
     }
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      throw new Error(data.message || data.error || `요청 실패 (${resp.status})`);
+      const err = new Error(data.message || data.error || `요청 실패 (${resp.status})`);
+      err.status = resp.status;
+      throw err;
     }
     return data;
+  }
+
+  function extractFilenameFromDisposition(disposition, fallback) {
+    if (!disposition) return fallback;
+    const utfMatch = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    if (utfMatch) {
+      try { return decodeURIComponent(utfMatch[1]); } catch (_) {}
+    }
+    const plainMatch = disposition.match(/filename="([^"]+)"/i) || disposition.match(/filename=([^;\s]+)/i);
+    return plainMatch ? plainMatch[1] : fallback;
+  }
+
+  async function downloadFile(url, btn, fallbackFilename) {
+    await withBusy(btn, "다운로드 중...", async () => {
+      try {
+        const resp = await fetch(url);
+        if (resp.status === 401) {
+          state.sessionExpired = true;
+          clearTimeout(state.statusTimer);
+          showConnBanner(
+            "auth",
+            "세션이 만료되어 다운로드할 수 없습니다. 새 탭에서 로그인한 뒤 다시 시도해 주세요."
+          );
+          showToast("세션이 만료되었습니다. 다시 로그인해 주세요.", "error");
+          return;
+        }
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          throw new Error(data.message || data.error || `다운로드 실패 (${resp.status})`);
+        }
+        const blob = await resp.blob();
+        const filename = extractFilenameFromDisposition(
+          resp.headers.get("Content-Disposition") || "",
+          fallbackFilename
+        );
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+        showToast(`파일 다운로드 시작: ${filename}`, "success");
+      } catch (e) {
+        showToast(`다운로드 오류: ${e.message}`, "error");
+      }
+    });
+  }
+
+  function bindPaginationJump({ firstBtnId, lastBtnId, inputId, getPage, getTotalPages, setPage, onLoad }) {
+    const firstBtn = $(firstBtnId);
+    const lastBtn = $(lastBtnId);
+    const inputEl = $(inputId);
+    if (firstBtn) {
+      firstBtn.addEventListener("click", () => {
+        if (getPage() > 1) {
+          setPage(1);
+          onLoad();
+        }
+      });
+    }
+    if (lastBtn) {
+      lastBtn.addEventListener("click", () => {
+        const total = getTotalPages();
+        if (getPage() < total) {
+          setPage(total);
+          onLoad();
+        }
+      });
+    }
+    if (inputEl) {
+      const jump = () => {
+        const total = Math.max(1, getTotalPages());
+        const raw = Number(inputEl.value);
+        const target = Number.isFinite(raw) ? Math.min(total, Math.max(1, Math.trunc(raw))) : getPage();
+        inputEl.value = String(target);
+        if (target !== getPage()) {
+          setPage(target);
+          onLoad();
+        }
+      };
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          jump();
+        }
+      });
+      inputEl.addEventListener("change", jump);
+    }
   }
 
   // ---------------- 백그라운드 작업 충돌 버튼 잠금 ----------------
@@ -430,6 +557,15 @@
     if (retryFailBtn && retryFailBtn.dataset.busy !== "1") {
       retryFailBtn.disabled = state.jobRunning;
       retryFailBtn.title = state.jobRunning ? lockedReason : "";
+    }
+
+    const stBulkRegeoBtn = $("stBulkRegeocodeBtn");
+    if (stBulkRegeoBtn && stBulkRegeoBtn.dataset.busy !== "1") {
+      const stCheckedCount = document.querySelectorAll(".st-chk:checked").length;
+      stBulkRegeoBtn.disabled = stCheckedCount === 0 || state.jobRunning;
+      stBulkRegeoBtn.title = state.jobRunning
+        ? lockedReason
+        : (stCheckedCount === 0 ? "재지오코딩할 매장을 선택해 주세요." : "선택한 매장의 좌표를 다시 조회합니다 (1회 최대 50건).");
     }
   }
 
@@ -704,6 +840,7 @@
   // ---------------- 초기화 및 상태 폴링 ----------------
   function scheduleStatusPoll() {
     clearTimeout(state.statusTimer);
+    if (state.sessionExpired) return;
     const delay = state.jobRunning ? 1500 : 5000;
     state.statusTimer = setTimeout(async () => {
       await refreshStatus();
@@ -801,7 +938,13 @@
 
   async function refreshStatus() {
     try {
-      const data = await api("/api/status");
+      const data = await api("/api/status", { redirectOn401: false });
+      const wasDisconnected = state.connFailureCount >= 2 || state.sessionExpired;
+      state.connFailureCount = 0;
+      state.sessionExpired = false;
+      if (wasDisconnected) {
+        hideConnBanner();
+      }
       const st = data.stats;
       const job = data.job;
       state.latestStats = st;
@@ -862,7 +1005,26 @@
           if (state.activeTab === "failures") loadFailures();
         }
       }
-    } catch (_) {}
+      return true;
+    } catch (err) {
+      if (err && err.status === 401) {
+        state.sessionExpired = true;
+        clearTimeout(state.statusTimer);
+        showConnBanner(
+          "auth",
+          "관리자 세션이 만료되었습니다. 편집 중인 내용을 복사한 뒤 새 탭에서 다시 로그인하고 [연결 다시 확인]을 눌러 주세요."
+        );
+      } else {
+        state.connFailureCount += 1;
+        if (state.connFailureCount >= 2) {
+          showConnBanner(
+            "network",
+            "서버와 연결이 일시적으로 끊겼습니다. 자동 재연결을 시도 중이며, 복구 전 저장 작업이 실패할 수 있습니다."
+          );
+        }
+      }
+      return false;
+    }
   }
 
   // ---------------- 탭 1: 엑셀 업로드 & 미리보기 ----------------
@@ -917,15 +1079,25 @@
   $("prevSheetSelect").addEventListener("change", markPreviewStaleIfOpen);
   $("prevHeaderRow").addEventListener("input", markPreviewStaleIfOpen);
 
-  $("upSelectAllSigunguBtn").addEventListener("click", () => {
-    document.querySelectorAll("#upSelectedSigunguGrid input[type='checkbox']").forEach((c) => { c.checked = true; });
+  function applySelectedSigunguSet(allowedSet) {
+    document.querySelectorAll("#upSelectedSigunguGrid input[type='checkbox']").forEach((c) => {
+      c.checked = allowedSet ? allowedSet.has(c.value) : false;
+    });
     updateSelectedSigunguCount();
     markPreviewStaleIfOpen();
+  }
+
+  $("upSelectCitiesBtn").addEventListener("click", () => {
+    applySelectedSigunguSet(new Set(state.meta.citySigungu || []));
+  });
+  $("upSelectCountiesBtn").addEventListener("click", () => {
+    applySelectedSigunguSet(new Set(state.meta.countySigungu || []));
+  });
+  $("upSelectAllSigunguBtn").addEventListener("click", () => {
+    applySelectedSigunguSet(new Set(state.meta.sigunguList || []));
   });
   $("upClearSigunguBtn").addEventListener("click", () => {
-    document.querySelectorAll("#upSelectedSigunguGrid input[type='checkbox']").forEach((c) => { c.checked = false; });
-    updateSelectedSigunguCount();
-    markPreviewStaleIfOpen();
+    applySelectedSigunguSet(null);
   });
 
   const dropzone = $("dropzone");
@@ -1192,6 +1364,30 @@
       targetBar.classList.add("hidden");
     }
 
+    const mismatchWarn = $("prevCardMismatchWarn");
+    const cardScope = $("upCardScope").value;
+    const citySet = new Set(state.meta.citySigungu || []);
+    const countySet = new Set(state.meta.countySigungu || []);
+    if (cardScope === "GWANGJU_BANK") {
+      const wrongCounties = targetSg.filter((sg) => countySet.has(sg));
+      if (wrongCounties.length > 0) {
+        mismatchWarn.innerHTML = `<strong>카드사↔시·군 불일치 주의:</strong> 파일 카드사가 <strong>광주은행 (시 지역)</strong>으로 선택되어 있으나, 군 지역(${wrongCounties.length}곳: ${esc(wrongCounties.join(", "))}) 매장이 포함되어 있습니다. 카드사 구분을 다시 확인해 주세요.`;
+        mismatchWarn.classList.remove("hidden");
+      } else {
+        mismatchWarn.classList.add("hidden");
+      }
+    } else if (cardScope === "NH_CARD") {
+      const wrongCities = targetSg.filter((sg) => citySet.has(sg));
+      if (wrongCities.length > 0) {
+        mismatchWarn.innerHTML = `<strong>카드사↔시·군 불일치 주의:</strong> 파일 카드사가 <strong>농협카드 (군 지역)</strong>로 선택되어 있으나, 시 지역(${wrongCities.length}곳: ${esc(wrongCities.join(", "))}) 매장이 포함되어 있습니다. 카드사 구분을 다시 확인해 주세요.`;
+        mismatchWarn.classList.remove("hidden");
+      } else {
+        mismatchWarn.classList.add("hidden");
+      }
+    } else {
+      mismatchWarn.classList.add("hidden");
+    }
+
     renderPreviewSampleTable();
     markPreviewStale(false);
   }
@@ -1228,6 +1424,7 @@
     state.previewData = null;
     $("commitPublishAfter").checked = false;
     $("prevRawSampleWrap").classList.add("hidden");
+    $("prevCardMismatchWarn").classList.add("hidden");
     $("toggleRawSampleBtn").setAttribute("aria-expanded", "false");
     $("toggleRawSampleBtn").textContent = "원본 시트 미리보기 (상위 10행)";
     markPreviewStale(false);
@@ -1292,6 +1489,7 @@
         state.previewData = null;
         $("commitPublishAfter").checked = false;
         $("prevRawSampleWrap").classList.add("hidden");
+        $("prevCardMismatchWarn").classList.add("hidden");
         $("toggleRawSampleBtn").setAttribute("aria-expanded", "false");
         $("toggleRawSampleBtn").textContent = "원본 시트 미리보기 (상위 10행)";
         markPreviewStale(false);
@@ -1310,9 +1508,13 @@
     try {
       const data = await api(`/api/runs?page=${state.runsPage}&pageSize=20`);
       state.runsTotalPages = data.totalPages || 1;
-      $("runsPageInfo").textContent = `${data.page} / ${state.runsTotalPages} (총 ${(data.total || 0).toLocaleString()}건)`;
+      $("runsPageInput").value = String(data.page);
+      $("runsPageInput").max = String(state.runsTotalPages);
+      $("runsPageInfo").textContent = `/ ${state.runsTotalPages} (총 ${(data.total || 0).toLocaleString()}건)`;
+      $("runsFirstBtn").disabled = data.page <= 1;
       $("runsPrevBtn").disabled = data.page <= 1;
       $("runsNextBtn").disabled = data.page >= state.runsTotalPages;
+      $("runsLastBtn").disabled = data.page >= state.runsTotalPages;
 
       if (!data.items.length) {
         tbody.innerHTML = `<tr><td colspan="10" class="muted" style="text-align:center;">이력이 없습니다.</td></tr>`;
@@ -1442,6 +1644,15 @@
   $("refreshRunsBtn").addEventListener("click", loadRuns);
   $("runsPrevBtn").addEventListener("click", () => { if (state.runsPage > 1) { state.runsPage--; loadRuns(); } });
   $("runsNextBtn").addEventListener("click", () => { if (state.runsPage < state.runsTotalPages) { state.runsPage++; loadRuns(); } });
+  bindPaginationJump({
+    firstBtnId: "runsFirstBtn",
+    lastBtnId: "runsLastBtn",
+    inputId: "runsPageInput",
+    getPage: () => state.runsPage,
+    getTotalPages: () => state.runsTotalPages,
+    setPage: (p) => { state.runsPage = p; },
+    onLoad: loadRuns,
+  });
 
   // ---------------- 탭 2: 사용처 관리 ----------------
   function storeFilterQuery() {
@@ -1554,18 +1765,98 @@
       restoreBtn.title = deletedSelected === 0 ? "선택한 항목 중 삭제(Deleted) 상태 매장이 없습니다." : "";
     }
 
+    const catBtn = $("stBulkCategoryBtn");
+    const hasCatVal = Boolean($("stBulkCategorySelect").value);
+    if (catBtn && catBtn.dataset.busy !== "1") {
+      catBtn.disabled = checkedCount === 0 || !hasCatVal;
+      catBtn.title = !hasCatVal ? "변경할 대표 업종을 먼저 선택해 주세요." : "";
+    }
+
+    const cardBtn = $("stBulkCardBtn");
+    const hasCardVal = Boolean($("stBulkCardSelect").value);
+    if (cardBtn && cardBtn.dataset.busy !== "1") {
+      cardBtn.disabled = checkedCount === 0 || !hasCardVal;
+      cardBtn.title = !hasCardVal ? "변경할 지원 카드사를 먼저 선택해 주세요." : "";
+    }
+
     const selectAll = $("stSelectAll");
     selectAll.checked = allChecks.length > 0 && checkedCount === allChecks.length;
     selectAll.indeterminate = checkedCount > 0 && checkedCount < allChecks.length;
+    syncJobLockUI();
   }
 
-  async function runStoreBulkAction(btn, action, value, confirmMsg) {
-    const ids = Array.from(document.querySelectorAll(".st-chk:checked")).map((c) => c.value);
-    if (!ids.length) {
+  async function runStoreBulkAction(btn, action, value, confirmOpts = null) {
+    const checkedEls = Array.from(document.querySelectorAll(".st-chk:checked"));
+    if (!checkedEls.length) {
       showToast("일괄 처리할 매장을 먼저 선택해 주세요.", "warn");
       return;
     }
-    if (confirmMsg && !confirm(confirmMsg(ids.length))) return;
+
+    let targetEls = checkedEls;
+    let skippedReason = "";
+    if (action === "delete") {
+      targetEls = checkedEls.filter((c) => c.closest("tr")?.dataset.status === "active");
+      skippedReason = "이미 삭제된 매장 제외";
+    } else if (action === "restore") {
+      targetEls = checkedEls.filter((c) => c.closest("tr")?.dataset.status === "deleted");
+      skippedReason = "이미 등록된 매장 제외";
+    }
+
+    if (!targetEls.length) {
+      showToast(
+        action === "delete"
+          ? "선택한 항목 중 삭제할 등록(Active) 매장이 없습니다."
+          : "선택한 항목 중 복구할 삭제(Deleted) 매장이 없습니다.",
+        "warn"
+      );
+      return;
+    }
+
+    const ids = targetEls.map((c) => c.value);
+    const skippedCount = checkedEls.length - targetEls.length;
+    const lockedCount = targetEls.filter((c) => c.closest("tr")?.dataset.locked === "1").length;
+
+    if (confirmOpts) {
+      const summaryItems = [
+        {
+          label: "실제 적용 대상",
+          value: `${ids.length.toLocaleString()}건`,
+          tone: confirmOpts.okVariant === "btn-danger" ? "danger" : "",
+        },
+      ];
+      if (skippedCount > 0) {
+        summaryItems.push({
+          label: skippedReason,
+          value: `${skippedCount.toLocaleString()}건`,
+        });
+      }
+      if (lockedCount > 0) {
+        summaryItems.push({
+          label: "수동편집 보호(🔒) 포함",
+          value: `${lockedCount.toLocaleString()}건`,
+          tone: "warn",
+        });
+      }
+      if (confirmOpts.targetLabel) {
+        summaryItems.push({
+          label: "변경 값",
+          value: confirmOpts.targetLabel,
+        });
+      }
+      const ok = await openConfirmModal({
+        title: confirmOpts.title || "일괄 처리 확인",
+        message: confirmOpts.message || `선택한 ${ids.length}개 사용처에 일괄 작업을 실행하시겠습니까?`,
+        alertText: typeof confirmOpts.alertText === "function"
+          ? confirmOpts.alertText({ count: ids.length, lockedCount, skippedCount })
+          : (confirmOpts.alertText || ""),
+        alertVariant: confirmOpts.alertVariant || "alert-warn",
+        summaryItems,
+        okText: confirmOpts.okText || "일괄 실행",
+        okVariant: confirmOpts.okVariant || "btn-primary",
+      });
+      if (!ok) return;
+    }
+
     await withBusy(btn, "처리 중...", async () => {
       try {
         const res = await api("/api/stores/bulk", {
@@ -1588,7 +1879,8 @@
             showFailuresLink: false,
           });
         } else {
-          showToast(`${res.succeeded}건 일괄 처리가 완료되었습니다.`, "success");
+          const skipSuffix = skippedCount > 0 ? ` (${skippedReason} ${skippedCount}건)` : "";
+          showToast(`${res.succeeded}건 일괄 처리가 완료되었습니다.${skipSuffix}`, "success");
         }
         await Promise.all([refreshStatus(), loadStores()]);
       } catch (e) {
@@ -1605,47 +1897,113 @@
     document.querySelectorAll(".st-chk").forEach((c) => { c.checked = false; });
     updateStoreBulkUI();
   });
+  $("stBulkCategorySelect").addEventListener("change", updateStoreBulkUI);
+  $("stBulkCardSelect").addEventListener("change", updateStoreBulkUI);
+
   $("stBulkDeleteBtn").addEventListener("click", () =>
-    runStoreBulkAction(
-      $("stBulkDeleteBtn"),
-      "delete",
-      null,
-      (n) => `선택한 ${n}개 사용처를 일괄 삭제 처리하시겠습니까?`
-    )
+    runStoreBulkAction($("stBulkDeleteBtn"), "delete", null, {
+      title: "사용처 일괄 삭제 확인",
+      message: "선택한 등록(Active) 사용처를 삭제 처리합니다. 삭제된 매장은 다음 번들 배포 시 앱에서 제외됩니다.",
+      alertText: ({ lockedCount }) =>
+        lockedCount > 0
+          ? `수동편집 보호(🔒) 매장 ${lockedCount}건이 포함되어 있습니다. 일괄 삭제 시 해당 매장도 삭제 상태로 변경됩니다.`
+          : "",
+      alertVariant: "alert-error",
+      okText: "일괄 삭제 실행",
+      okVariant: "btn-danger",
+    })
   );
   $("stBulkRestoreBtn").addEventListener("click", () =>
-    runStoreBulkAction(
-      $("stBulkRestoreBtn"),
-      "restore",
-      null,
-      (n) => `선택한 ${n}개 사용처를 일괄 복구하시겠습니까?`
-    )
+    runStoreBulkAction($("stBulkRestoreBtn"), "restore", null, {
+      title: "사용처 일괄 복구 확인",
+      message: "선택한 삭제(Deleted) 사용처를 등록(Active) 상태로 복구합니다.",
+      okText: "일괄 복구 실행",
+      okVariant: "btn-accent",
+    })
   );
   $("stBulkLockBtn").addEventListener("click", () =>
     runStoreBulkAction($("stBulkLockBtn"), "set_lock", true, null)
   );
   $("stBulkUnlockBtn").addEventListener("click", () =>
-    runStoreBulkAction($("stBulkUnlockBtn"), "set_lock", false, null)
+    runStoreBulkAction($("stBulkUnlockBtn"), "set_lock", false, {
+      title: "수동편집 보호 일괄 해제 확인",
+      message: "선택한 사용처의 수동편집 보호를 해제합니다.",
+      alertText: "수동편집 보호를 끄면 이후 시·군청 엑셀 동기화 업로드 시 수작업으로 수정한 정보가 덮어씌워지거나 삭제될 수 있습니다.",
+      alertVariant: "alert-warn",
+      okText: "수동보호 해제",
+      okVariant: "btn-danger",
+    })
   );
+  $("stBulkRegeocodeBtn").addEventListener("click", async () => {
+    if (state.jobRunning) {
+      showToast("이미 다른 작업이 실행 중입니다.", "warn");
+      return;
+    }
+    const ids = Array.from(document.querySelectorAll(".st-chk:checked")).map((c) => c.value);
+    if (!ids.length) {
+      showToast("재지오코딩할 매장을 먼저 선택해 주세요.", "warn");
+      return;
+    }
+    const effCount = Math.min(ids.length, MAX_BATCH_REGEOCODE);
+    const ok = await openConfirmModal({
+      title: "선택 사용처 일괄 재지오코딩 확인",
+      message: "선택한 매장의 주소를 카카오 API로 다시 조회해 좌표를 갱신합니다.",
+      alertText: ids.length > MAX_BATCH_REGEOCODE
+        ? `일괄 재지오코딩은 1회 최대 ${MAX_BATCH_REGEOCODE}건까지 실행됩니다. 선택 ${ids.length}건 중 상위 ${effCount}건만 처리됩니다.`
+        : "",
+      alertVariant: "alert-warn",
+      summaryItems: [
+        { label: "선택 매장", value: `${ids.length.toLocaleString()}건` },
+        { label: "실제 실행 건수", value: `${effCount.toLocaleString()}건` },
+      ],
+      okText: `${effCount}건 재지오코딩 시작`,
+      okVariant: "btn-primary",
+    });
+    if (!ok) return;
+    await withBusy($("stBulkRegeocodeBtn"), "요청 중...", async () => {
+      try {
+        await api("/api/geocode-failures/retry", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ storeIds: ids }),
+        });
+        showToast(`${effCount}건 일괄 재지오코딩을 시작했습니다.`, "info");
+        await refreshStatus();
+        scheduleStatusPoll();
+      } catch (e) {
+        showToast(e.message, "error");
+      }
+    });
+  });
   $("stBulkCategoryBtn").addEventListener("click", () => {
     const catCode = $("stBulkCategorySelect").value;
+    if (!catCode) {
+      showToast("변경할 대표 업종을 먼저 선택해 주세요.", "warn");
+      return;
+    }
     const catLabel = $("stBulkCategorySelect").selectedOptions[0]?.textContent || catCode;
-    runStoreBulkAction(
-      $("stBulkCategoryBtn"),
-      "set_category",
-      catCode,
-      (n) => `선택한 ${n}개 사용처의 대표 업종을 '${catLabel}'(으)로 일괄 변경하시겠습니까?`
-    );
+    runStoreBulkAction($("stBulkCategoryBtn"), "set_category", catCode, {
+      title: "대표 업종 일괄 변경 확인",
+      message: `선택한 사용처의 대표 업종을 '${catLabel}'(으)로 일괄 변경합니다.`,
+      targetLabel: catLabel,
+      okText: "업종 일괄 변경",
+      okVariant: "btn-primary",
+    });
   });
   $("stBulkCardBtn").addEventListener("click", () => {
     const cardCode = $("stBulkCardSelect").value;
+    if (!cardCode) {
+      showToast("변경할 지원 카드사를 먼저 선택해 주세요.", "warn");
+      return;
+    }
     const cardLabel = $("stBulkCardSelect").selectedOptions[0]?.textContent || cardCode;
-    runStoreBulkAction(
-      $("stBulkCardBtn"),
-      "set_cards",
-      cardCode,
-      (n) => `선택한 ${n}개 사용처의 지원 카드사를 '${cardLabel}'(으)로 일괄 변경하시겠습니까?`
-    );
+    runStoreBulkAction($("stBulkCardBtn"), "set_cards", cardCode, {
+      title: "지원 카드사 일괄 변경 확인",
+      message: `선택한 사용처의 지원 카드사를 '${cardLabel}'(으)로 일괄 변경합니다.`,
+      targetLabel: cardLabel,
+      okText: "카드사 일괄 변경",
+      okVariant: "btn-primary",
+    });
   });
 
   async function loadStores() {
@@ -1666,9 +2024,13 @@
       const data = await api(`/api/stores?${params.toString()}`);
       state.storesTotalPages = data.totalPages || 1;
       $("stTotalLabel").textContent = `총 ${data.total.toLocaleString()}건`;
-      $("stPageInfo").textContent = `${data.page} / ${state.storesTotalPages}`;
+      $("stPageInput").value = String(data.page);
+      $("stPageInput").max = String(state.storesTotalPages);
+      $("stPageInfo").textContent = `/ ${state.storesTotalPages}`;
+      $("stFirstBtn").disabled = data.page <= 1;
       $("stPrevBtn").disabled = data.page <= 1;
       $("stNextBtn").disabled = data.page >= state.storesTotalPages;
+      $("stLastBtn").disabled = data.page >= state.storesTotalPages;
 
       if (!data.items.length) {
         state.currentListIds = [];
@@ -1687,13 +2049,19 @@
             : `<span class="badge badge-neutral">삭제</span>`;
           const lockIcon = s.isManualLocked ? " 🔒" : "";
           const updatedShort = formatShortDate(s.lastUpdatedAt);
-          return `<tr class="clickable" data-store-id="${esc(s.id)}" data-status="${esc(s.status)}">
+          const rawCatHtml = s.rawCategory && s.rawCategory !== s.categoryName
+            ? `<div class="cell-sub" title="원본 업종: ${esc(s.rawCategory)}">${esc(s.rawCategory)}</div>`
+            : "";
+          const phoneHtml = s.phone
+            ? `<div class="cell-sub" title="전화번호: ${esc(s.phone)}">☎ ${esc(s.phone)}</div>`
+            : "";
+          return `<tr class="clickable" data-store-id="${esc(s.id)}" data-status="${esc(s.status)}" data-locked="${s.isManualLocked ? "1" : "0"}">
             <td onclick="event.stopPropagation()"><input type="checkbox" class="st-chk" value="${esc(s.id)}"></td>
             <td>${esc(s.sigungu)}</td>
             <td><strong>${esc(s.name)}</strong>${lockIcon}</td>
-            <td>${esc(s.categoryName)}</td>
+            <td><div>${esc(s.categoryName)}</div>${rawCatHtml}</td>
             <td><span class="badge badge-info">${esc(s.cardLabel)}</span></td>
-            <td class="cell-ellipsis" title="${esc(s.address)}">${esc(s.address)}</td>
+            <td><div class="cell-ellipsis" title="${esc(s.address)}">${esc(s.address)}</div>${phoneHtml}</td>
             <td>${geoBadge}</td>
             <td style="white-space:nowrap;">${stBadge} <span class="muted" style="font-size:11px;" title="${esc(s.lastUpdatedAt)}">${esc(updatedShort)}</span></td>
           </tr>`;
@@ -1730,16 +2098,25 @@
   $("stPrevBtn").addEventListener("click", () => { if (state.storesPage > 1) { state.storesPage--; loadStores(); } });
   $("stNextBtn").addEventListener("click", () => { if (state.storesPage < state.storesTotalPages) { state.storesPage++; loadStores(); } });
   $("stPageSize").addEventListener("change", () => { state.storesPage = 1; loadStores(); });
+  bindPaginationJump({
+    firstBtnId: "stFirstBtn",
+    lastBtnId: "stLastBtn",
+    inputId: "stPageInput",
+    getPage: () => state.storesPage,
+    getTotalPages: () => state.storesTotalPages,
+    setPage: (p) => { state.storesPage = p; },
+    onLoad: loadStores,
+  });
 
   $("exportCsvBtn").addEventListener("click", () => {
     const p = storeFilterQuery();
     p.set("format", "csv");
-    window.location.href = `/api/stores/export?${p.toString()}`;
+    downloadFile(`/api/stores/export?${p.toString()}`, $("exportCsvBtn"), "jeonnam_culture_stores.csv");
   });
   $("exportXlsxBtn").addEventListener("click", () => {
     const p = storeFilterQuery();
     p.set("format", "xlsx");
-    window.location.href = `/api/stores/export?${p.toString()}`;
+    downloadFile(`/api/stores/export?${p.toString()}`, $("exportXlsxBtn"), "jeonnam_culture_stores.xlsx");
   });
 
   // 사용처 직접 추가 모달
@@ -1788,18 +2165,27 @@
           supportNh: $("addNh").checked,
           isManualLocked: $("addLocked").checked,
         };
-        await api("/api/stores", {
+        const createdRes = await api("/api/stores", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
+        const createdStore = createdRes.store;
         $("addStoreForm").reset();
         $("addGj").checked = true;
         $("addNh").checked = true;
         $("addLocked").checked = true;
         closeAddModal({ force: true });
-        showToast("사용처가 등록되었습니다.", "success");
         await Promise.all([refreshStatus(), loadStores()]);
+        if (createdStore && createdStore.latitude == null) {
+          showToast(
+            "사용처가 등록되었으나 자동 지오코딩에 실패했습니다. 드로어에서 주소·좌표를 보정해 주세요.",
+            "warn"
+          );
+          openStoreDrawer(createdStore.id, [createdStore.id]);
+        } else {
+          showToast("사용처가 등록되었습니다. (위치 좌표 확인 완료)", "success");
+        }
       } catch (err) { showToast(err.message, "error"); }
     });
   });
@@ -1876,12 +2262,31 @@
     }
   }
 
+  if (localStorage.getItem("culturemap_admin_dr_autonext") === "1") {
+    $("drAutoNext").checked = true;
+  }
+  $("drAutoNext").addEventListener("change", () => {
+    localStorage.setItem("culturemap_admin_dr_autonext", $("drAutoNext").checked ? "1" : "0");
+  });
+
+  function maybeAutoAdvanceDrawer() {
+    if (!$("drAutoNext").checked || isDrawerBasicDirty()) return;
+    const ids = state.currentListIds || [];
+    const idx = state.currentStore ? ids.indexOf(state.currentStore.id) : -1;
+    if (idx >= 0 && idx < ids.length - 1) {
+      openStoreDrawer(ids[idx + 1], null, { scrollRow: true });
+    } else if (idx >= 0 && idx === ids.length - 1) {
+      showToast("현재 목록의 마지막 매장입니다.", "info");
+    }
+  }
+
   async function openStoreDrawer(storeId, listIds, { scrollRow = false } = {}) {
     if (Array.isArray(listIds)) state.currentListIds = listIds;
     try {
       const data = await api(`/api/stores/${encodeURIComponent(storeId)}`);
       state.activeStoreId = data.store.id;
       $("drAddressChangedAlert").classList.add("hidden");
+      $("drManualCoordKeepAlert").classList.add("hidden");
       fillDrawer(data.store);
       $("drawerOverlay").classList.remove("hidden");
       updateDrawerDirtyUI();
@@ -1918,8 +2323,32 @@
       ? `좌표 확인됨 (${s.geocodeStage || "geocoded"} · ${s.geocodeMatchedQuery || ""})`
       : `위치 미확인 (${s.geocodeFailReasonLabel || "대기 중"}: ${s.geocodeFailReasonDetail || ""})`;
 
+    const queries = Array.isArray(s.attemptedQueries) ? s.attemptedQueries : [];
+    const qBox = $("drAttemptedQueriesBox");
+    const qList = $("drAttemptedQueriesList");
+    if (queries.length > 0 && s.latitude == null) {
+      qList.innerHTML = queries
+        .map((q) => `<button type="button" class="attempted-query-chip" data-copy-q="${esc(q)}" title="클릭하여 복사: ${esc(q)}">${esc(q)}</button>`)
+        .join("");
+      qList.querySelectorAll("button[data-copy-q]").forEach((btn) => {
+        btn.addEventListener("click", () => copyToClipboard(btn.dataset.copyQ, "시도 쿼리"));
+      });
+      qBox.classList.remove("hidden");
+    } else {
+      qList.innerHTML = "";
+      qBox.classList.add("hidden");
+    }
+
     if (s.latitude != null) {
       $("drAddressChangedAlert").classList.add("hidden");
+    }
+
+    const clearCoordBtn = $("drClearCoordBtn");
+    if (clearCoordBtn && clearCoordBtn.dataset.busy !== "1") {
+      clearCoordBtn.disabled = !s.isManualCoord;
+      clearCoordBtn.title = s.isManualCoord
+        ? "수동으로 지정한 좌표를 해제합니다."
+        : "수동 지정 좌표가 있는 매장에서만 해제할 수 있습니다.";
     }
 
     if (!preserveCoord) {
@@ -1956,6 +2385,7 @@
     if (!confirmDiscardDrawer()) return;
     $("drawerOverlay").classList.add("hidden");
     $("drAddressChangedAlert").classList.add("hidden");
+    $("drManualCoordKeepAlert").classList.add("hidden");
     state.currentStore = null;
     state.drawerInitialBasic = "";
     state.drawerInitialCoord = "";
@@ -1988,6 +2418,33 @@
       } else if (!$("drawerOverlay").classList.contains("hidden")) {
         closeDrawer();
       }
+      return;
+    }
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      e.key.toLowerCase() === "s" &&
+      $("confirmOverlay").classList.contains("hidden") &&
+      $("addStoreOverlay").classList.contains("hidden") &&
+      !$("drawerOverlay").classList.contains("hidden") &&
+      state.currentStore
+    ) {
+      e.preventDefault();
+      (async () => {
+        const basicDirty = isDrawerBasicDirty();
+        const coordDirty = isDrawerCoordDirty();
+        if (!basicDirty && !coordDirty) {
+          showToast("변경된 내용이 없습니다.", "info");
+          return;
+        }
+        if (basicDirty) {
+          const r = await saveDrawerBasicInfo();
+          if (!r.ok) return;
+        }
+        if (coordDirty) {
+          $("drCoordForm").requestSubmit();
+        }
+      })();
       return;
     }
     if (
@@ -2061,10 +2518,15 @@
         });
         fillDrawer(res.store, { preserveCoord: coordDirty });
 
+        const addressChanged = res.store.address !== prevAddress;
         const addressChangedAndCleared =
-          res.store.address !== prevAddress &&
+          addressChanged &&
           res.store.latitude == null &&
           !res.store.isManualCoord;
+        const addressChangedWithManualCoord =
+          addressChanged && Boolean(res.store.isManualCoord);
+
+        $("drManualCoordKeepAlert").classList.toggle("hidden", !addressChangedWithManualCoord);
 
         if (!silentSuccess) {
           if (addressChangedAndCleared) {
@@ -2073,6 +2535,11 @@
               hadCoord
                 ? "기본 정보가 저장되었으며 주소 변경으로 좌표가 초기화되었습니다. 재지오코딩을 실행해 주세요."
                 : "기본 정보가 저장되었습니다. 아래에서 [지금 바로 재지오코딩]을 실행할 수 있습니다.",
+              "warn"
+            );
+          } else if (addressChangedWithManualCoord) {
+            showToast(
+              "기본 정보가 저장되었으나 기존 수동 지정 좌표가 유지 중입니다. 새 주소에 맞게 좌표를 확인해 주세요.",
               "warn"
             );
           } else {
@@ -2105,7 +2572,19 @@
   $("drDeleteRestoreBtn").addEventListener("click", async () => {
     if (!state.currentStore) return;
     const isDelete = state.currentStore.status === "active";
-    if (isDelete && !confirm(`'${state.currentStore.name}' 사용처를 삭제 처리하시겠습니까?`)) return;
+    if (isDelete) {
+      const ok = await openConfirmModal({
+        title: "사용처 삭제 확인",
+        message: `'${state.currentStore.name}' 사용처를 삭제 처리하시겠습니까?`,
+        alertText: state.currentStore.isManualLocked
+          ? "수동편집 보호(🔒)가 설정된 매장입니다. 삭제 후에도 목록에서 복구할 수 있습니다."
+          : "",
+        alertVariant: "alert-warn",
+        okText: "삭제 처리",
+        okVariant: "btn-danger",
+      });
+      if (!ok) return;
+    }
     const sid = state.currentStore.id;
     const basicDirty = isDrawerBasicDirty();
     const coordDirty = isDrawerCoordDirty();
@@ -2139,6 +2618,7 @@
             memo: $("drCoordMemo").value.trim(),
           }),
         });
+        $("drManualCoordKeepAlert").classList.add("hidden");
         fillDrawer(res.store, { preserveBasic: basicDirty });
         showToast(
           basicDirty
@@ -2149,19 +2629,30 @@
         refreshStatus();
         if (state.activeTab === "stores") loadStores();
         if (state.activeTab === "failures") loadFailures();
+        maybeAutoAdvanceDrawer();
       } catch (err) { showToast(err.message, "error"); }
     });
   });
 
   $("drClearCoordBtn").addEventListener("click", async () => {
-    if (!state.currentStore) return;
-    if (!confirm(`'${state.currentStore.name}'의 수동 지정 좌표를 해제하시겠습니까?\n해제 후 위치 미확인 상태로 변경됩니다.`)) {
+    if (!state.currentStore || !state.currentStore.isManualCoord) {
+      showToast("수동 지정 좌표가 있는 매장에서만 해제할 수 있습니다.", "warn");
       return;
     }
+    const ok = await openConfirmModal({
+      title: "수동 좌표 해제 확인",
+      message: `'${state.currentStore.name}'의 수동 지정 좌표를 해제하시겠습니까?`,
+      alertText: "해제 후 위치 미확인 상태로 변경되며, 필요 시 재지오코딩을 실행해야 합니다.",
+      alertVariant: "alert-warn",
+      okText: "수동 좌표 해제",
+      okVariant: "btn-danger",
+    });
+    if (!ok) return;
     const basicDirty = isDrawerBasicDirty();
     await withBusy($("drClearCoordBtn"), "해제 중...", async () => {
       try {
         const res = await api(`/api/stores/${encodeURIComponent(state.currentStore.id)}/coordinates`, { method: "DELETE" });
+        $("drManualCoordKeepAlert").classList.add("hidden");
         fillDrawer(res.store, { preserveBasic: basicDirty });
         showToast("수동 좌표가 해제되었습니다.", "info");
         refreshStatus();
@@ -2169,6 +2660,12 @@
         if (state.activeTab === "failures") loadFailures();
       } catch (err) { showToast(err.message, "error"); }
     });
+    if (state.currentStore) {
+      $("drClearCoordBtn").disabled = !state.currentStore.isManualCoord;
+      $("drClearCoordBtn").title = state.currentStore.isManualCoord
+        ? "수동으로 지정한 좌표를 해제합니다."
+        : "수동 지정 좌표가 있는 매장에서만 해제할 수 있습니다.";
+    }
   });
 
   async function executeSingleRegeocode(triggerBtn) {
@@ -2198,6 +2695,9 @@
         refreshStatus();
         if (state.activeTab === "stores") loadStores();
         if (state.activeTab === "failures") loadFailures();
+        if (res.geocoded) {
+          maybeAutoAdvanceDrawer();
+        }
       } catch (err) { showToast(err.message, "error"); }
     });
   }
@@ -2243,9 +2743,13 @@
       p.set("page", String(state.failuresPage));
       const data = await api(`/api/geocode-failures?${p.toString()}`);
       state.failuresTotalPages = data.totalPages || 1;
-      $("flPageInfo").textContent = `${data.page} / ${state.failuresTotalPages} (총 ${data.total.toLocaleString()}건)`;
+      $("flPageInput").value = String(data.page);
+      $("flPageInput").max = String(state.failuresTotalPages);
+      $("flPageInfo").textContent = `/ ${state.failuresTotalPages} (총 ${data.total.toLocaleString()}건)`;
+      $("flFirstBtn").disabled = data.page <= 1;
       $("flPrevBtn").disabled = data.page <= 1;
       $("flNextBtn").disabled = data.page >= state.failuresTotalPages;
+      $("flLastBtn").disabled = data.page >= state.failuresTotalPages;
 
       const chips = $("failureReasonChips");
       chips.innerHTML = `<button class="btn btn-sm ${!state.failureReasonFilter ? "btn-primary" : ""}" data-rc="">전체</button>` +
@@ -2313,9 +2817,45 @@
   });
   $("flQuery").addEventListener("keydown", (e) => { if (e.key === "Enter") { state.failuresPage = 1; loadFailures(); } });
   $("flSigungu").addEventListener("change", () => { state.failuresPage = 1; loadFailures(); });
+  function failureFilterQuery() {
+    const p = new URLSearchParams();
+    if (state.failureReasonFilter) p.set("reasonCode", state.failureReasonFilter);
+    if ($("flSigungu").value) p.set("sigungu", $("flSigungu").value);
+    if ($("flQuery").value.trim()) p.set("q", $("flQuery").value.trim());
+    return p;
+  }
+
+  $("flExportCsvBtn").addEventListener("click", () => {
+    const p = failureFilterQuery();
+    p.set("format", "csv");
+    downloadFile(
+      `/api/geocode-failures/export?${p.toString()}`,
+      $("flExportCsvBtn"),
+      "jeonnam_culture_geocode_failures.csv"
+    );
+  });
+  $("flExportXlsxBtn").addEventListener("click", () => {
+    const p = failureFilterQuery();
+    p.set("format", "xlsx");
+    downloadFile(
+      `/api/geocode-failures/export?${p.toString()}`,
+      $("flExportXlsxBtn"),
+      "jeonnam_culture_geocode_failures.xlsx"
+    );
+  });
+
   $("refreshFailuresBtn").addEventListener("click", loadFailures);
   $("flPrevBtn").addEventListener("click", () => { if (state.failuresPage > 1) { state.failuresPage--; loadFailures(); } });
   $("flNextBtn").addEventListener("click", () => { if (state.failuresPage < state.failuresTotalPages) { state.failuresPage++; loadFailures(); } });
+  bindPaginationJump({
+    firstBtnId: "flFirstBtn",
+    lastBtnId: "flLastBtn",
+    inputId: "flPageInput",
+    getPage: () => state.failuresPage,
+    getTotalPages: () => state.failuresTotalPages,
+    setPage: (p) => { state.failuresPage = p; },
+    onLoad: loadFailures,
+  });
 
   $("batchRegeocodeBtn").addEventListener("click", async () => {
     if (state.jobRunning) {
@@ -2561,8 +3101,11 @@
         sel.appendChild(opt);
       });
       const lines = data.lines || [];
+      const totalMatched = Number(data.totalMatched ?? lines.length);
       state.lastLogLines = lines;
-      $("logCountBadge").textContent = `${lines.length.toLocaleString()}줄 표시`;
+      $("logCountBadge").textContent = totalMatched > lines.length
+        ? `매칭 ${totalMatched.toLocaleString()}줄 중 최근 ${lines.length.toLocaleString()}줄`
+        : `${lines.length.toLocaleString()}줄 표시`;
       viewer.innerHTML = renderLogLines(lines, keyword);
       state.logLoadedOnce = true;
       if (forceBottom || ($("logAutoFollow").checked && wasNearBottom)) {
@@ -2589,7 +3132,13 @@
   $("logKeyword").addEventListener("keydown", (e) => { if (e.key === "Enter") loadLogs({ forceBottom: true }); });
   $("logDownloadBtn").addEventListener("click", () => {
     const file = $("logFileSelect").value;
-    if (file) window.location.href = `/api/logs/download?file=${encodeURIComponent(file)}`;
+    if (file) {
+      downloadFile(
+        `/api/logs/download?file=${encodeURIComponent(file)}`,
+        $("logDownloadBtn"),
+        file
+      );
+    }
   });
   $("logAutoFollow").addEventListener("change", () => {
     clearInterval(state.logTimer);
