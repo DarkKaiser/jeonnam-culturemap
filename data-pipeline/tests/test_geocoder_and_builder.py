@@ -320,7 +320,13 @@ def test_geocoder_checkpoint_batch_flush(tmp_path: Path):
 
 def test_kakao_401_403_treated_as_transient_and_out_of_bounds_classified(tmp_path: Path):
     import threading
-    from pipeline.geocoder import FAIL_REASON_OUT_OF_BOUNDS, FAIL_REASON_TRANSIENT_ERROR
+    import pytest
+    from pipeline.geocoder import (
+        FAIL_REASON_AUTH_ERROR,
+        FAIL_REASON_OUT_OF_BOUNDS,
+        FAIL_REASON_TRANSIENT_ERROR,
+        GeocodeAuthError,
+    )
 
     class _StatusResp:
         def __init__(self, status_code: int, payload: Optional[dict] = None) -> None:
@@ -331,11 +337,16 @@ def test_kakao_401_403_treated_as_transient_and_out_of_bounds_classified(tmp_pat
             return self._payload
 
     class _AuthErrorSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
         def get(self, url: str, *, params: dict, headers: dict, timeout: float):
+            self.calls += 1
             return _StatusResp(401)
 
     cache = GeocodeCache(tmp_path / "auth_err_cache.db")
-    auth_client = KakaoGeocoderClient("bad-key", delay_seconds=0.0, session=_AuthErrorSession())  # type: ignore[arg-type]
+    auth_sess = _AuthErrorSession()
+    auth_client = KakaoGeocoderClient("bad-key", delay_seconds=0.0, session=auth_sess)  # type: ignore[arg-type]
     geocoder = StoreGeocoder(client=auth_client, cache=cache)
     store = NormalizedStore(
         id="s_auth",
@@ -343,15 +354,65 @@ def test_kakao_401_403_treated_as_transient_and_out_of_bounds_classified(tmp_pat
         category="BOOK_STATIONERY",
         raw_category="서점",
         sigungu="순천시",
-        address="전라남도 순천시 중앙로 10",
+        address="전라남도 순천시 중앙로 10 2층",
         support_gwangju=True,
     )
-    res, _ = geocoder.geocode_one(store)
+    res, api_calls = geocoder.geocode_one(store)
     assert res.ok is False
-    assert res.fail_reason_code == FAIL_REASON_TRANSIENT_ERROR
+    assert res.fail_reason_code == FAIL_REASON_AUTH_ERROR
+    # 401/403 인증 오류는 나머지 폴백 쿼리를 시도하지 않고 1회 호출에서 즉시 중단되어야 함
+    assert api_calls == 1
+    assert auth_sess.calls == 1
     # 401/403 오류는 14일 실패 캐시에 오염되어서는 안 됨
     cache_key = geocoder.build_cache_key(store.sigungu, store.address, store.name)
     assert cache.get(cache_key) is None
+
+    # 후보 검색에서도 401/403은 500 대신 transientError 응답으로 안전 반환
+    cand_auth = geocoder.search_candidates("순천 중앙서점", sigungu="순천시")
+    assert cand_auth["transientError"] is True
+    assert cand_auth["items"] == []
+
+    # 배치 geocode_stores에서는 401/403 발생 시 즉시 GeocodeAuthError로 전체 작업 중단
+    with pytest.raises(GeocodeAuthError):
+        geocoder.geocode_stores([store, store])
+
+    # 연속 일시 오류 시 단건은 최대 2쿼리, 배치는 max_consecutive_transient_errors에서 조기 중단
+    class _AlwaysTransientClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def search_address(self, query: str):
+            self.calls += 1
+            return None, True
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            self.calls += 1
+            return None, True
+
+    tr_client = _AlwaysTransientClient()
+    tr_geocoder = StoreGeocoder(client=tr_client, max_consecutive_transient_errors=3)
+    tr_res, tr_calls = tr_geocoder.geocode_one(store)
+    assert tr_res.fail_reason_code == FAIL_REASON_TRANSIENT_ERROR
+    assert tr_calls == 2
+    assert tr_client.calls == 2
+
+    tr_client.calls = 0
+    many_stores = [
+        NormalizedStore(
+            id=f"tr{i}",
+            name=f"매장{i}",
+            category="OTHER",
+            raw_category="",
+            sigungu="순천시",
+            address=f"전라남도 순천시 중앙로 {i} 2층",
+            support_gwangju=True,
+        )
+        for i in range(1, 10)
+    ]
+    with pytest.raises(RuntimeError, match="연속 발생"):
+        tr_geocoder.geocode_stores(many_stores)
+    # 3건 × 최대 2쿼리 = 6회 호출 후 즉시 중단 (9건 전체 호출 금지)
+    assert tr_client.calls == 6
 
     # 전남 좌표 범위 이탈 시 FAIL_REASON_OUT_OF_BOUNDS로 정확히 분류되어야 함
     class _OutOfBoundsClient(BaseGeocoderClient):

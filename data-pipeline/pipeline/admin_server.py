@@ -15,7 +15,6 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from http import HTTPStatus
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -45,7 +44,13 @@ from pipeline.categories import (
     JEONNAM_COUNTY_SIGUNGU,
 )
 from pipeline.excel_importer import parse_spreadsheet_bytes
-from pipeline.geocoder import FAIL_REASON_LABELS, StoreGeocoder
+from pipeline.geocoder import (
+    FAIL_REASON_AUTH_ERROR,
+    FAIL_REASON_LABELS,
+    FAIL_REASON_TRANSIENT_ERROR,
+    GeocodeAuthError,
+    StoreGeocoder,
+)
 from pipeline.merger import (
     ImportOptions,
     build_import_plan,
@@ -350,6 +355,10 @@ class AdminHTTPServer(ThreadingHTTPServer):
         with self._job_lock:
             return self.job_state.to_dict()
 
+    def request_shutdown(self) -> None:
+        """진행 중인 백그라운드 지오코딩/반영 작업에 즉시 중단 신호를 전달한다."""
+        self._shutdown_event.set()
+
     def wait_for_active_job(self, timeout: float = 5.0) -> None:
         """종료 시 실행 중인 백그라운드 작업/배포 스레드에 중단 신호를 보내고 정리 대기한다."""
         self._shutdown_event.set()
@@ -537,6 +546,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
             succeeded = 0
             failed = 0
             failed_items: list[dict[str, str]] = []
+            consecutive_transient = 0
+            max_transient = self.geocoder.max_consecutive_transient_errors
             try:
                 for idx, sid in enumerate(unique_ids, start=1):
                     if self._shutdown_event.is_set():
@@ -558,9 +569,23 @@ class AdminHTTPServer(ThreadingHTTPServer):
                         self.db.apply_geocode_result(sid, res)
                         if res.ok:
                             succeeded += 1
+                            consecutive_transient = 0
                         else:
                             failed += 1
                             rc = res.fail_reason_code or "no_result"
+                            if rc == FAIL_REASON_AUTH_ERROR:
+                                raise GeocodeAuthError(
+                                    res.fail_reason_detail
+                                    or "카카오 로컬 API 인증/권한 오류로 일괄 재지오코딩을 중단했습니다."
+                                )
+                            if rc == FAIL_REASON_TRANSIENT_ERROR:
+                                consecutive_transient += 1
+                                if max_transient > 0 and consecutive_transient >= max_transient:
+                                    raise RuntimeError(
+                                        f"지오코딩 API 일시 오류가 {consecutive_transient}건 연속 발생하여 일괄 재지오코딩을 조기 중단했습니다."
+                                    )
+                            else:
+                                consecutive_transient = 0
                             failed_items.append(
                                 {
                                     "storeId": sid,
@@ -597,6 +622,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
                     }
             except Exception as exc:
                 logger.exception("일괄 재지오코딩 실패: %s", exc)
+                self.notifier.notify_error_async(f"전남청년 문화복지맵 일괄 재지오코딩 실패: {exc}")
                 with self._job_lock:
                     self.job_state.running = False
                     self.job_state.phase = "오류"
@@ -644,13 +670,14 @@ class AdminRequestHandler(
         raw_cookie = self.headers.get("Cookie", "")
         if not raw_cookie:
             return None
-        cookie = SimpleCookie()
-        try:
-            cookie.load(raw_cookie)
-        except Exception:
-            return None
-        morsel = cookie.get(SESSION_COOKIE_NAME)
-        return morsel.value if morsel else None
+        for part in raw_cookie.split(";"):
+            name, sep, value = part.strip().partition("=")
+            if sep and name.strip() == SESSION_COOKIE_NAME:
+                cleaned = value.strip()
+                if len(cleaned) >= 2 and cleaned[0] == '"' and cleaned[-1] == '"':
+                    cleaned = cleaned[1:-1]
+                return cleaned or None
+        return None
 
     def _require_auth(self, *, check_csrf: bool = False) -> Optional[AdminSession]:
         sess = self.server.authenticator.sessions.get_session(self._get_session_token())

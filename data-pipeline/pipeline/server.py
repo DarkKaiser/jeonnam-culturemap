@@ -435,6 +435,8 @@ def main() -> int:
             return
         shutdown_once.set()
         logger.info("종료 신호(%s) 수신 — 서버를 안전하게 중지합니다.", signum)
+        if admin_server is not None:
+            admin_server.request_shutdown()
         threading.Thread(target=public_server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _shutdown)
@@ -445,6 +447,7 @@ def main() -> int:
         public_server.serve_forever(poll_interval=0.5)
     finally:
         if admin_server is not None:
+            admin_server.request_shutdown()
             admin_server.shutdown()
         if admin_thread is not None and admin_thread.is_alive():
             admin_thread.join(timeout=5.0)
@@ -453,7 +456,7 @@ def main() -> int:
         public_server.server_close()
         if admin_server is not None:
             admin_server.server_close()
-        BaseNotifier.shutdown_executor(wait=True)
+        BaseNotifier.shutdown_executor(wait=True, timeout=3.0)
         geocoder.close()
         notifier.close()
         logger.info("서버가 정상 종료되었습니다.")

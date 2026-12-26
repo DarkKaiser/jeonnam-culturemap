@@ -19,6 +19,7 @@ from pipeline.categories import (
 )
 from pipeline.excel_importer import ParsedSheetInfo
 from pipeline.geocoder import (
+    FAIL_REASON_AUTH_ERROR,
     FAIL_REASON_LABELS,
     FAIL_REASON_NOOP_GEOCODER,
     FAIL_REASON_TRANSIENT_ERROR,
@@ -89,6 +90,7 @@ class PlannedStoreAction:
     expected_updated_at: Optional[str] = None
     expected_had_coord: bool = False
     address_changed: bool = False
+    location_changed: bool = False
 
 
 @dataclass
@@ -350,6 +352,11 @@ def build_import_plan(
 
         has_manual_coord = store_id in manual_coords
         addr_changed = eff_addr != ex["address"]
+        ex_addr_fp = _extract_address_fingerprint(ex["address"])
+        eff_addr_fp = _extract_address_fingerprint(eff_addr)
+        location_changed = bool(
+            addr_changed and (not ex_addr_fp or not eff_addr_fp or ex_addr_fp != eff_addr_fp)
+        )
         has_coord = ex["latitude"] is not None and ex["longitude"] is not None
         needs_geo = (not has_manual_coord) and (addr_changed or not has_coord) and bool(eff_addr)
 
@@ -379,6 +386,7 @@ def build_import_plan(
                     expected_updated_at=ex["last_updated_at"],
                     expected_had_coord=has_coord,
                     address_changed=addr_changed,
+                    location_changed=location_changed,
                 )
             )
             continue
@@ -408,6 +416,7 @@ def build_import_plan(
                     expected_updated_at=ex["last_updated_at"],
                     expected_had_coord=has_coord,
                     address_changed=addr_changed,
+                    location_changed=location_changed,
                 )
             )
         elif meta_changed:
@@ -421,6 +430,7 @@ def build_import_plan(
                     expected_updated_at=ex["last_updated_at"],
                     expected_had_coord=has_coord,
                     address_changed=addr_changed,
+                    location_changed=location_changed,
                 )
             )
         else:
@@ -434,6 +444,7 @@ def build_import_plan(
                     expected_updated_at=ex["last_updated_at"],
                     expected_had_coord=has_coord,
                     address_changed=addr_changed,
+                    location_changed=location_changed,
                 )
             )
 
@@ -863,13 +874,14 @@ def commit_import_plan(
                         ):
                             pass
                         else:
+                            # 건물 위치 자체가 다른 주소로 변경된 경우 일시 오류/비활성이라도 옛 좌표를 유지하지 않는다.
                             _apply_geo_in_tx(
                                 conn,
                                 run_id,
                                 s,
                                 geo_res,
                                 now,
-                                existing_has_coord=had_live_coord,
+                                existing_has_coord=(had_live_coord and not act.location_changed),
                             )
 
                 elif act.action == "remove":
@@ -1008,7 +1020,8 @@ def _apply_geo_in_tx(
     if (
         not geo_res.ok
         and existing_has_coord
-        and geo_res.fail_reason_code in (FAIL_REASON_TRANSIENT_ERROR, FAIL_REASON_NOOP_GEOCODER)
+        and geo_res.fail_reason_code
+        in (FAIL_REASON_TRANSIENT_ERROR, FAIL_REASON_AUTH_ERROR, FAIL_REASON_NOOP_GEOCODER)
     ):
         return
     if geo_res.ok:

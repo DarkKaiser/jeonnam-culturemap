@@ -37,6 +37,7 @@ JEONNAM_LNG_MAX = 128.0
 FAIL_REASON_EMPTY_ADDRESS = "empty_address"
 FAIL_REASON_NO_RESULT = "no_result"
 FAIL_REASON_TRANSIENT_ERROR = "transient_error"
+FAIL_REASON_AUTH_ERROR = "auth_error"
 FAIL_REASON_NOOP_GEOCODER = "noop_geocoder"
 FAIL_REASON_OUT_OF_BOUNDS = "out_of_bounds"
 
@@ -44,9 +45,17 @@ FAIL_REASON_LABELS: dict[str, str] = {
     FAIL_REASON_EMPTY_ADDRESS: "주소 없음",
     FAIL_REASON_NO_RESULT: "검색 결과 없음",
     FAIL_REASON_TRANSIENT_ERROR: "일시 API 오류",
+    FAIL_REASON_AUTH_ERROR: "API 인증/권한 오류",
     FAIL_REASON_NOOP_GEOCODER: "지오코더 비활성",
     FAIL_REASON_OUT_OF_BOUNDS: "전남 좌표 범위 이탈",
 }
+
+DEFAULT_MAX_CONSECUTIVE_TRANSIENT_ERRORS = 10
+_MAX_TRANSIENT_PER_STORE = 2
+
+
+class GeocodeAuthError(RuntimeError):
+    """카카오 로컬 API 인증/권한 오류(401/403)로 즉시 중단이 필요함을 나타내는 예외."""
 
 _PAREN_RE = re.compile(r"\([^)]*\)")
 _FLOOR_UNIT_RE = re.compile(
@@ -406,7 +415,9 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                         "카카오 로컬 API 인증/권한 오류 (status=%d) — KAKAO_REST_API_KEY 및 API 활성화 상태를 확인하세요.",
                         resp.status_code,
                     )
-                    return None, True
+                    raise GeocodeAuthError(
+                        f"카카오 로컬 API 인증/권한 오류 (HTTP {resp.status_code}) — KAKAO_REST_API_KEY 및 API 활성화 상태를 확인하세요."
+                    )
                 if resp.status_code >= 500 or resp.status_code == 429:
                     if attempt == 0:
                         time.sleep(0.5)
@@ -620,12 +631,14 @@ class StoreGeocoder:
         checkpoint_every: int = 100,
         retry_failed_days: int = 14,
         typos_path: Optional[Path] = None,
+        max_consecutive_transient_errors: int = DEFAULT_MAX_CONSECUTIVE_TRANSIENT_ERRORS,
     ) -> None:
         self.client = client
         self.cache = cache
         self.checkpoint_every = max(1, int(checkpoint_every))
         self.retry_failed_days = int(retry_failed_days)
         self.extra_typos = load_extra_typos(typos_path)
+        self.max_consecutive_transient_errors = max(0, int(max_consecutive_transient_errors))
 
     @staticmethod
     def build_cache_key(sigungu: str, address: str, name: str) -> str:
@@ -680,6 +693,7 @@ class StoreGeocoder:
         attempted: list[str] = []
         api_calls = 0
         had_transient = False
+        transient_streak = 0
         had_out_of_bounds = False
 
         # 1단계: 정규화 주소 / 오타 보정 / 괄호·층수 제거 / 핵심 도로명·지번
@@ -713,10 +727,27 @@ class StoreGeocoder:
             seen_q.add(q)
             attempted.append(q)
             api_calls += 1
-            coords, transient = self.client.search_address(q)
+            try:
+                coords, transient = self.client.search_address(q)
+            except GeocodeAuthError as exc:
+                return (
+                    GeocodeResult(
+                        latitude=None,
+                        longitude=None,
+                        stage="auth_error",
+                        fail_reason_code=FAIL_REASON_AUTH_ERROR,
+                        fail_reason_detail=str(exc),
+                        attempted_queries=tuple(attempted),
+                    ),
+                    api_calls,
+                )
             if transient:
                 had_transient = True
+                transient_streak += 1
+                if transient_streak >= _MAX_TRANSIENT_PER_STORE:
+                    break
                 continue
+            transient_streak = 0
             if coords is not None:
                 lat, lng = coords
                 if _is_valid_jeonnam_coord(lat, lng, store.sigungu):
@@ -742,33 +773,51 @@ class StoreGeocoder:
         else:
             kw_candidates.append(store.name)
 
-        for kw_q in kw_candidates:
-            q = clean_text(kw_q)
-            if not q or q in seen_q:
-                continue
-            seen_q.add(q)
-            attempted.append(f"[KW] {q}")
-            api_calls += 1
-            coords, transient = self.client.search_keyword(
-                q, expected_sigungu=store.sigungu
-            )
-            if transient:
-                had_transient = True
-                continue
-            if coords is not None:
-                lat, lng = coords
-                if _is_valid_jeonnam_coord(lat, lng, store.sigungu):
-                    res = GeocodeResult(
-                        latitude=round(lat, 7),
-                        longitude=round(lng, 7),
-                        stage="stage4_keyword",
-                        matched_query=q,
-                        attempted_queries=tuple(attempted),
+        if transient_streak < _MAX_TRANSIENT_PER_STORE:
+            for kw_q in kw_candidates:
+                q = clean_text(kw_q)
+                if not q or q in seen_q:
+                    continue
+                seen_q.add(q)
+                attempted.append(f"[KW] {q}")
+                api_calls += 1
+                try:
+                    coords, transient = self.client.search_keyword(
+                        q, expected_sigungu=store.sigungu
                     )
-                    if write_cache and self.cache is not None:
-                        self.cache.put_batch([(cache_key, res)])
-                    return res, api_calls
-                had_out_of_bounds = True
+                except GeocodeAuthError as exc:
+                    return (
+                        GeocodeResult(
+                            latitude=None,
+                            longitude=None,
+                            stage="auth_error",
+                            fail_reason_code=FAIL_REASON_AUTH_ERROR,
+                            fail_reason_detail=str(exc),
+                            attempted_queries=tuple(attempted),
+                        ),
+                        api_calls,
+                    )
+                if transient:
+                    had_transient = True
+                    transient_streak += 1
+                    if transient_streak >= _MAX_TRANSIENT_PER_STORE:
+                        break
+                    continue
+                transient_streak = 0
+                if coords is not None:
+                    lat, lng = coords
+                    if _is_valid_jeonnam_coord(lat, lng, store.sigungu):
+                        res = GeocodeResult(
+                            latitude=round(lat, 7),
+                            longitude=round(lng, 7),
+                            stage="stage4_keyword",
+                            matched_query=q,
+                            attempted_queries=tuple(attempted),
+                        )
+                        if write_cache and self.cache is not None:
+                            self.cache.put_batch([(cache_key, res)])
+                        return res, api_calls
+                    had_out_of_bounds = True
 
         if had_transient:
             return (
@@ -823,7 +872,16 @@ class StoreGeocoder:
                 "message": "KAKAO_REST_API_KEY가 설정되지 않아 후보 검색을 사용할 수 없습니다.",
                 "items": [],
             }
-        items, transient = self.client.search_candidates(q, sigungu=sigungu, limit=limit)
+        try:
+            items, transient = self.client.search_candidates(q, sigungu=sigungu, limit=limit)
+        except GeocodeAuthError as exc:
+            return {
+                "available": True,
+                "transientError": True,
+                "query": q,
+                "message": str(exc),
+                "items": [],
+            }
         if transient and not items:
             return {
                 "available": True,
@@ -870,6 +928,7 @@ class StoreGeocoder:
             )
 
         pending_cache: list[tuple[str, GeocodeResult]] = []
+        consecutive_transient = 0
 
         def _flush_cache() -> None:
             if pending_cache and self.cache is not None:
@@ -897,6 +956,7 @@ class StoreGeocoder:
                     )
                     stats.geocoded += 1
                     stats.manual_used += 1
+                    consecutive_transient = 0
                 else:
                     cache_key = self.build_cache_key(store.sigungu, store.address, store.name)
                     cached_hit = prefetched_cache.get(cache_key)
@@ -911,7 +971,7 @@ class StoreGeocoder:
                         if (
                             self.cache is not None
                             and not res.from_cache
-                            and res.stage not in ("empty", "noop", "transient_error")
+                            and res.stage not in ("empty", "noop", "transient_error", "auth_error")
                         ):
                             pending_cache.append((cache_key, res))
                             if len(pending_cache) >= self.checkpoint_every:
@@ -924,12 +984,28 @@ class StoreGeocoder:
                         store.latitude = res.latitude
                         store.longitude = res.longitude
                         stats.geocoded += 1
+                        consecutive_transient = 0
                     else:
                         store.latitude = None
                         store.longitude = None
                         stats.failed += 1
+                        if res.fail_reason_code == FAIL_REASON_AUTH_ERROR:
+                            raise GeocodeAuthError(
+                                res.fail_reason_detail
+                                or "카카오 로컬 API 인증/권한 오류로 지오코딩을 즉시 중단했습니다."
+                            )
                         if res.fail_reason_code == FAIL_REASON_TRANSIENT_ERROR:
                             stats.transient_errors += 1
+                            consecutive_transient += 1
+                            if (
+                                self.max_consecutive_transient_errors > 0
+                                and consecutive_transient >= self.max_consecutive_transient_errors
+                            ):
+                                raise RuntimeError(
+                                    f"지오코딩 API 일시 오류가 {consecutive_transient}건 연속 발생하여 작업을 조기 중단했습니다."
+                                )
+                        else:
+                            consecutive_transient = 0
                         stats.failures.append(
                             {
                                 "store_id": store.id,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+from dataclasses import replace
 import json
 import logging
 import math
@@ -300,6 +301,14 @@ class AdminUploadRoutesMixin:
                     column_mapping_override=col_map,
                     options=options,
                 )
+                parsed = parse_spreadsheet_bytes(
+                    staged.filename,
+                    staged.raw_bytes,
+                    sheet_name=staged.sheet_name,
+                    header_row_override=staged.header_row_override,
+                    column_mapping_override=staged.column_mapping_override,
+                )
+                plan = build_import_plan(self.server.db, parsed.rows, staged.options)
                 self.server.preview_store.put(staged)
             else:
                 body = self._read_json()
@@ -327,6 +336,28 @@ class AdminUploadRoutesMixin:
                     else:
                         raise ValueError("columnMapping은 객체 또는 null이어야 합니다.")
 
+                existing = self.server.preview_store.get(token)
+                if existing is None:
+                    raise ValueError("미리보기 세션이 만료되었습니다. 파일을 다시 선택해 주세요.")
+                candidate = replace(
+                    existing,
+                    options=options,
+                    sheet_name=sheet_name_val if sheet_name_set else existing.sheet_name,
+                    header_row_override=(
+                        header_row_val if header_row_set else existing.header_row_override
+                    ),
+                    column_mapping_override=(
+                        col_map_val if col_map_set else existing.column_mapping_override
+                    ),
+                )
+                parsed = parse_spreadsheet_bytes(
+                    candidate.filename,
+                    candidate.raw_bytes,
+                    sheet_name=candidate.sheet_name,
+                    header_row_override=candidate.header_row_override,
+                    column_mapping_override=candidate.column_mapping_override,
+                )
+                plan = build_import_plan(self.server.db, parsed.rows, candidate.options)
                 staged = self.server.preview_store.update_and_clone(
                     token,
                     options=options,
@@ -340,14 +371,6 @@ class AdminUploadRoutesMixin:
                 if staged is None:
                     raise ValueError("미리보기 세션이 만료되었습니다. 파일을 다시 선택해 주세요.")
 
-            parsed = parse_spreadsheet_bytes(
-                staged.filename,
-                staged.raw_bytes,
-                sheet_name=staged.sheet_name,
-                header_row_override=staged.header_row_override,
-                column_mapping_override=staged.column_mapping_override,
-            )
-            plan = build_import_plan(self.server.db, parsed.rows, staged.options)
             resp = build_preview_response(
                 parsed, plan, preview_token=staged.token, filename=staged.filename
             )

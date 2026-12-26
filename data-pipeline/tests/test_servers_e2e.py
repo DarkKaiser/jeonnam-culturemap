@@ -115,7 +115,7 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert st_res["job"]["jobId"] >= 1
         first_job_id = st_res["job"]["jobId"]
 
-        # 손상된 엑셀 및 잘못된 columnMapping 업로드 시 500이 아닌 400 반환 검증
+        # 손상된 엑셀 및 잘못된 columnMapping 업로드 시 500이 아닌 400 반환 및 preview_store 미잔류 검증
         bad_xlsx = sess.post(
             f"{admin_url}/api/uploads/preview",
             headers={"X-CSRF-Token": csrf},
@@ -124,6 +124,7 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
             timeout=5,
         )
         assert bad_xlsx.status_code == 400
+        assert len(admin_srv.preview_store._items) == 0
         bad_map = sess.post(
             f"{admin_url}/api/uploads/preview",
             headers={"X-CSRF-Token": csrf},
@@ -132,6 +133,7 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
             timeout=5,
         )
         assert bad_map.status_code == 400
+        assert len(admin_srv.preview_store._items) == 0
 
         # 5. 정책·공지 수정 후 앱 번들 배포
         pol_res = sess.put(
@@ -326,6 +328,25 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert sw_json["columnMapping"]["address"] == 3
         assert sw_json["plan"]["addedCount"] == 1
 
+        # 잘못된 재계산 요청(400) 시 기존 preview_store의 정상 시트/옵션이 오염되지 않아야 함
+        bad_recalc = sess.post(
+            f"{admin_url}/api/uploads/preview",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "previewToken": mp_token,
+                "sheetName": "안내",
+                "columnMapping": {"name": "not-an-int"},
+                "cardScope": "NH_CARD",
+                "mergeMode": "upsert",
+            },
+            timeout=5,
+        )
+        assert bad_recalc.status_code == 400
+        preserved = admin_srv.preview_store.get(mp_token)
+        assert preserved is not None
+        assert preserved.sheet_name == "가맹점목록"
+        assert preserved.options.card_scope == "GWANGJU_BANK"
+
         # 11. 잘못된 쿼리 파라미터 400 방어, 좌표/정책 입력 검증, 미지원 메서드 405, ES 모듈 정적 파일 서빙 검증
         assert sess.get(f"{admin_url}/api/stores?page=abc", timeout=5).status_code == 400
         assert sess.get(f"{admin_url}/api/runs?pageSize=bad", timeout=5).status_code == 400
@@ -409,8 +430,98 @@ def test_admin_and_public_servers_e2e(tmp_path: Path):
         assert del_prev.status_code == 200
         assert del_prev.json()["deleted"] is True
         assert admin_srv.preview_store.get(mp_token) is None
+
+        # 13. 동일 호스트 타 포트 비표준 쿠키(bad[key]=1)가 앞에 혼재해도 세션 인증이 정상 통과해야 함
+        raw_token = sess.cookies.get("culturemap_admin_session")
+        assert raw_token
+        cookie_sess = requests.Session()
+        cookie_sess.trust_env = False
+        try:
+            mixed_cookie_res = cookie_sess.get(
+                f"{admin_url}/api/status",
+                headers={"Cookie": f"bad[key]=1; culturemap_admin_session={raw_token}"},
+                timeout=5,
+            )
+            assert mixed_cookie_res.status_code == 200
+            assert mixed_cookie_res.json()["username"] == "admin"
+        finally:
+            cookie_sess.close()
     finally:
         admin_srv.shutdown()
         admin_srv.server_close()
         pub_srv.shutdown()
         pub_srv.server_close()
+
+
+def test_notifier_shutdown_executor_respects_timeout():
+    import time
+    from pipeline.notifier import BaseNotifier
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class _SlowNotifier(BaseNotifier):
+        def notify(self, message: str) -> bool:
+            started.set()
+            release.wait(timeout=5.0)
+            return True
+
+        def notify_error(self, message: str) -> bool:
+            return True
+
+    n = _SlowNotifier()
+    n.notify_async("slow-msg")
+    assert started.wait(timeout=2.0)
+
+    t0 = time.monotonic()
+    BaseNotifier.shutdown_executor(wait=True, timeout=0.15)
+    elapsed = time.monotonic() - t0
+    release.set()
+    assert elapsed < 1.5
+
+
+def test_batch_regeocode_stops_on_auth_error_and_consecutive_transient(tmp_path: Path):
+    from pipeline.geocoder import BaseGeocoderClient, GeocodeAuthError
+
+    db = CultureStoreDB(tmp_path / "batch_cb.db")
+    ids = [
+        db.create_manual_store(
+            name=f"순천 매장 {i}",
+            category="BOOK_STATIONERY",
+            sigungu="순천시",
+            address=f"전라남도 순천시 중앙로 {i}",
+        )["id"]
+        for i in range(1, 6)
+    ]
+
+    class _AuthFailClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def search_address(self, query: str):
+            self.calls += 1
+            raise GeocodeAuthError("HTTP 401")
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            self.calls += 1
+            raise GeocodeAuthError("HTTP 401")
+
+    auth_client = _AuthFailClient()
+    auth = AdminAuthenticator(AdminAuthConfig(username="admin", password="pw"))
+    srv = AdminHTTPServer(
+        ("127.0.0.1", 0),
+        db=db,
+        geocoder=StoreGeocoder(auth_client, max_consecutive_transient_errors=2),
+        public_dir=tmp_path / "pub",
+        log_dir=tmp_path / "logs",
+        authenticator=auth,
+        build_meta={},
+        notify_on_publish=False,
+    )
+    try:
+        job = srv.start_batch_regeocode_job(ids, synchronous=True)
+        assert job["running"] is False
+        assert "401" in job["lastError"]
+        assert auth_client.calls == 1
+    finally:
+        srv.server_close()

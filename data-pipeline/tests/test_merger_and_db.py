@@ -623,3 +623,85 @@ def test_audit_round3_skip_coord_preservation_and_stop_event(tmp_path: Path):
     latest = db.list_runs(page=1, page_size=5)["items"][0]
     assert latest["filename"] == "stopped.xlsx"
     assert latest["status"] == "failed"
+
+
+def test_audit_round4_relocated_address_clears_stale_coord_and_auth_error_preserves_existing(
+    tmp_path: Path,
+):
+    from pipeline.geocoder import (
+        BaseGeocoderClient,
+        FAIL_REASON_AUTH_ERROR,
+        GeocodeResult,
+    )
+
+    db = CultureStoreDB(tmp_path / "culturemap_r4.db")
+
+    # 기존 매장 등록 (사업자번호 포함 + 기존 주소 좌표 보유)
+    store = db.create_manual_store(
+        name="순천 이전테스트 서점",
+        category="BOOK_STATIONERY",
+        raw_category="서점",
+        sigungu="순천시",
+        address="전라남도 순천시 중앙로 10",
+        business_no="416-81-55555",
+        support_gwangju=True,
+        support_nh=False,
+        is_manual_locked=False,
+    )
+    db.apply_geocode_result(
+        store["id"],
+        GeocodeResult(34.9506, 127.4872, "stage1_official", "전라남도 순천시 중앙로 10"),
+    )
+    assert db.get_store(store["id"])["latitude"] == 34.9506
+
+    # 단건 인증 오류(auth_error) 시 기존 정상 좌표는 보존되어야 함
+    after_auth_err = db.apply_geocode_result(
+        store["id"],
+        GeocodeResult(
+            latitude=None,
+            longitude=None,
+            stage="auth_error",
+            fail_reason_code=FAIL_REASON_AUTH_ERROR,
+            fail_reason_detail="HTTP 401",
+        ),
+    )
+    assert after_auth_err is not None
+    assert after_auth_err["latitude"] == 34.9506
+
+    # 동일 사업자번호로 다른 건물/도로(팔마로 200)로 이전된 엑셀 업로드 중 일시 API 오류가 발생하면
+    # 옛 좌표가 새 주소에 고착되지 않고 NULL + geocode_failures로 전환되어야 함
+    class _TransientErrClient(BaseGeocoderClient):
+        def search_address(self, query: str):
+            return None, True
+
+        def search_keyword(self, query: str, *, expected_sigungu: str):
+            return None, True
+
+    plan_reloc = build_import_plan(
+        db,
+        [
+            RawImportRow(
+                row_index=2,
+                name="순천 이전테스트 서점",
+                address="전라남도 순천시 팔마로 200",
+                sigungu="순천시",
+                raw_category="서점",
+                business_no="416-81-55555",
+            )
+        ],
+        ImportOptions(card_scope=CARD_GWANGJU_BANK, merge_mode=MERGE_MODE_UPSERT),
+    )
+    assert any(a.location_changed for a in plan_reloc.actions)
+    commit_import_plan(
+        db,
+        plan_reloc,
+        filename="relocated.xlsx",
+        geocoder=StoreGeocoder(_TransientErrClient()),
+    )
+    relocated = db.get_store(store["id"])
+    assert relocated is not None
+    assert "팔마로 200" in relocated["address"]
+    assert relocated["latitude"] is None
+    assert relocated["longitude"] is None
+    assert relocated["geocodeStatus"] == "failed"
+    assert db.list_geocode_failures()["total"] == 1

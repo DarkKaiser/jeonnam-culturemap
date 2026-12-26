@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 import weakref
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlparse
@@ -46,6 +46,7 @@ class BaseNotifier:
     _executor_lock = threading.Lock()
     _executor: Optional[ThreadPoolExecutor] = None
     _pending_semaphore = threading.BoundedSemaphore(_MAX_PENDING_ASYNC_TASKS)
+    _active_futures: set[Future] = set()
 
     @classmethod
     def _get_executor(cls) -> ThreadPoolExecutor:
@@ -58,13 +59,22 @@ class BaseNotifier:
             return cls._executor
 
     @classmethod
-    def shutdown_executor(cls, *, wait: bool = False) -> None:
+    def shutdown_executor(
+        cls, *, wait: bool = False, timeout: Optional[float] = None
+    ) -> None:
         with cls._executor_lock:
             executor = cls._executor
             cls._executor = None
             cls._pending_semaphore = threading.BoundedSemaphore(_MAX_PENDING_ASYNC_TASKS)
+            futures = list(cls._active_futures)
+            cls._active_futures.clear()
         if executor is not None:
-            executor.shutdown(wait=wait, cancel_futures=not wait)
+            if wait and timeout is not None:
+                if futures:
+                    wait_futures(futures, timeout=max(0.0, float(timeout)))
+                executor.shutdown(wait=False, cancel_futures=True)
+            else:
+                executor.shutdown(wait=wait, cancel_futures=not wait)
 
     def _submit_async(self, fn, message: str) -> None:
         sem = self._pending_semaphore
@@ -81,9 +91,22 @@ class BaseNotifier:
                 sem.release()
 
         try:
-            self._get_executor().submit(_task)
+            with self._executor_lock:
+                if self._executor is None:
+                    self._executor = ThreadPoolExecutor(
+                        max_workers=_MAX_ASYNC_WORKERS,
+                        thread_name_prefix="culturemap-notifier",
+                    )
+                fut = self._executor.submit(_task)
+                self._active_futures.add(fut)
+            fut.add_done_callback(self._discard_future)
         except Exception:
             sem.release()
+
+    @classmethod
+    def _discard_future(cls, fut: Future) -> None:
+        with cls._executor_lock:
+            cls._active_futures.discard(fut)
 
     def notify(self, message: str) -> bool:
         raise NotImplementedError

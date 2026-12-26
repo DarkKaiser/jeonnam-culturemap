@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from pipeline.builder import DEFAULT_POLICY_INFO, KST, merge_policy_info
 from pipeline.categories import CATEGORY_BY_CODE
 from pipeline.geocoder import (
+    FAIL_REASON_AUTH_ERROR,
     FAIL_REASON_LABELS,
     FAIL_REASON_NOOP_GEOCODER,
     FAIL_REASON_TRANSIENT_ERROR,
@@ -940,10 +941,11 @@ class CultureStoreDB:
                 is not None
             )
             has_existing_coord = row["latitude"] is not None and row["longitude"] is not None
-            # 일시 API 오류나 지오코더 비활성 상태에서는 기존 정상·수동 좌표를 삭제하지 않고 보존한다.
+            # 일시 API 오류, 인증 오류, 지오코더 비활성 상태에서는 기존 정상·수동 좌표를 삭제하지 않고 보존한다.
             if (
                 not result.ok
-                and result.fail_reason_code in (FAIL_REASON_TRANSIENT_ERROR, FAIL_REASON_NOOP_GEOCODER)
+                and result.fail_reason_code
+                in (FAIL_REASON_TRANSIENT_ERROR, FAIL_REASON_AUTH_ERROR, FAIL_REASON_NOOP_GEOCODER)
                 and (had_manual or has_existing_coord)
             ):
                 return self.get_store(store_id)
