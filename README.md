@@ -10,7 +10,7 @@
 | --- | --- |
 | `app/` | 안드로이드 네이티브 앱 (`com.darkkaiser.jeonnamculturemap`, Kotlin 2.2 + Jetpack Compose + Kakao Maps SDK v2 `2.15.2` + Room + Hilt, `minSdk 26` / `targetSdk 35`) |
 | `data-pipeline/` | 라즈베리파이 단일 Docker 컨테이너 데이터 서버 (`ghcr.io/darkkaiser/jeonnam-culturemap-server`, Python 3.12 + 공개 번들 API `:18090` + 내부 LAN 전용 관리자 웹 대시보드 `:18091` + SQLite WAL 마스터 DB + `notify-server` 알림) |
-| `secrets/` | Private Git 서브모듈 (`DarkKaiser/jeonnam-culturemap-secrets`, 안드로이드 로컬 키 및 데이터 서버 운영/개발 `.env`·`docker-compose.yml` 관리) |
+| `secrets/` | Private Git 서브모듈 (`DarkKaiser/jeonnam-culturemap-secrets`, 안드로이드 로컬 키·릴리스 키스토어 및 데이터 서버 운영/개발 `.env`·`docker-compose.yml` 관리) |
 | `.github/workflows/` | GitHub Actions ARM64 테스트·Docker 빌드·GHCR 푸시·라즈베리파이 SSH 자동 배포 |
 
 ---
@@ -81,11 +81,14 @@ $env:ADMIN_PASSWORD = "dev-password"
 1. `secrets/android/local.secrets.properties` (또는 루트 `local.properties`, 템플릿: `local.properties.example`)에 아래 키를 입력합니다.
    - `KAKAO_NATIVE_APP_KEY`: 카카오 디벨로퍼스 네이티브 앱 키 (패키지명 `com.darkkaiser.jeonnamculturemap` 등록)
    - `DATA_MANIFEST_URL`: 데이터 서버 `manifest.json` HTTPS URL
+   - `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD` (선택): 릴리스 APK/AAB 자동 서명용 설정 (상대 경로는 `secrets/android/` 우선 탐색, 4개 값과 키스토어 파일이 모두 준비된 경우에만 서명 적용되며 미설정 시 unsigned 빌드)
    - 로드 우선순위: `local.properties` → `secrets/android/local.secrets.properties` → 환경변수
    - 새 환경에서 CLI 빌드를 실행하려면 Android Studio로 프로젝트를 1회 열어 `local.properties`에 `sdk.dir`을 자동 생성하거나 `ANDROID_HOME` 환경변수를 설정합니다.
-2. 빌드 및 단위 테스트:
+2. 빌드 및 단위 테스트 (`outputs/apk/<buildType>/`에 `jeonnam-culturemap-v<versionName>-b<versionCode>-<debug|release>.apk` 단일 파일 생성):
    ```powershell
    .\gradlew.bat testDebugUnitTest assembleDebug
+   # 릴리스 빌드 (서명 설정 시 자동 서명)
+   .\gradlew.bat assembleRelease
    ```
 
 라즈베리파이 Docker 배포, Nginx Proxy Manager 연결, `notify-server` 설정 가이드는 [data-pipeline/README.md](data-pipeline/README.md)를 참고하세요.

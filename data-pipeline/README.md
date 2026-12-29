@@ -71,13 +71,23 @@ sudo chown -R 1000:1000 /usr/local/docker/jeonnam-culturemap
        container_name: jeonnam-culturemap-server
        restart: always
        stop_grace_period: 25s
+       logging:
+         driver: json-file
+         options:
+           max-size: "10m"
+           max-file: "3"
+       environment:
+         - TZ=Asia/Seoul
+       volumes:
+         - /usr/local/docker/jeonnam-culturemap:/data
        ports:
          - "18090:18090"
          - "18091:18091"
-       volumes:
-         - /usr/local/docker/jeonnam-culturemap:/data
-       environment:
-         - TZ=Asia/Seoul
+       # 내부 notify-server 도메인 연결이 필요한 경우 호스트 IP 매핑 추가
+       # extra_hosts:
+       #   - "api.darkkaiser.com:<라즈베리파이_내부_IP>"
+       labels:
+         - "com.centurylinklabs.watchtower.enable=false"
    ```
 
 ### 3. Nginx Proxy Manager (NPM) 연결

@@ -22,7 +22,7 @@ trigger: always_on
 - `data-pipeline/scripts/generate_seed.py`: SQLite 마스터 DB → 안드로이드 `seed_stores.json` 생성 CLI
 - `secrets/`: Private Git 서브모듈 (`DarkKaiser/jeonnam-culturemap-secrets`). 민감 설정 파일 보관
 - **민감 설정 파일 (키 이름과 상대 경로만 참조)**:
-  - Android: `secrets/android/local.secrets.properties` 또는 루트 `local.properties` (로드 우선순위: `local.properties` → `secrets/android/local.secrets.properties` → 환경변수, 예시: `local.properties.example` — `KAKAO_NATIVE_APP_KEY`, `DATA_MANIFEST_URL`)
+  - Android: `secrets/android/local.secrets.properties` 또는 루트 `local.properties` (로드 우선순위: `local.properties` → `secrets/android/local.secrets.properties` → 환경변수, 예시: `local.properties.example` — `KAKAO_NATIVE_APP_KEY`, `DATA_MANIFEST_URL`, 릴리스 서명용 선택 키 `RELEASE_STORE_FILE`·`RELEASE_STORE_PASSWORD`·`RELEASE_KEY_ALIAS`·`RELEASE_KEY_PASSWORD`), 키스토어 `secrets/android/release.jks` (`RELEASE_STORE_FILE` 상대 경로 시 `secrets/android/` 우선 탐색)
   - Data Server: `secrets/jeonnam-culturemap-server.운영.env` / `secrets/jeonnam-culturemap-server.개발.env` 및 `secrets/docker-compose.yml` (Docker 운영 시 라즈베리파이 호스트 `/usr/local/docker/jeonnam-culturemap/jeonnam-culturemap-server.env`에 배치되어 `docker-entrypoint.sh`가 자동 로드; 예시: `data-pipeline/jeonnam-culturemap-server.env.example` — `KAKAO_REST_API_KEY`, `ADMIN_PASSWORD_HASH`, `NOTIFY_API_URL`, `NOTIFY_APP_KEY`)
 
 ## 실제 실행·빌드·테스트 명령어
@@ -31,6 +31,7 @@ trigger: always_on
   .\gradlew.bat testDebugUnitTest assembleDebug
   ```
   - **Windows 실행 주의**: `.\gradlew.bat` 명령은 Gradle 홈(`%USERPROFILE%\.gradle`)·Android SDK·로컬 소켓 접근 제한으로 표준 터미널 샌드박스에서 출력 없이 멈춤(Hang)이 발생합니다. 새 세션에서도 샌드박스에서 먼저 시도하지 말고 처음부터 `BypassSandbox: true`로 실행하며, 출력 확인을 위해 필요 시 `--console=plain` 옵션을 함께 사용합니다.
+  - **APK 파일명 및 조건부 릴리스 서명**: `base.archivesName` 설정으로 `jeonnam-culturemap-v<versionName>-b<versionCode>-<debug|release>.apk` 단일 파일이 생성되며, `assembleRelease`는 서명 키 4종과 키스토어 파일이 모두 존재할 때만 자동 서명되고 미설정 시 unsigned로 빌드됩니다.
 - **Data Pipeline pytest 및 커버리지** (`data-pipeline/`에서 실행):
   ```powershell
   .\.venv\Scripts\python.exe -m pytest tests -v --cov=pipeline
