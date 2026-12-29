@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -32,6 +33,24 @@ fun escapeBuildConfigString(value: String): String =
 val kakaoNativeAppKey = escapeBuildConfigString(localPropOrSecretOrEnv("KAKAO_NATIVE_APP_KEY"))
 val dataManifestUrl = escapeBuildConfigString(localPropOrSecretOrEnv("DATA_MANIFEST_URL"))
 
+fun resolveReleaseStoreFile(pathValue: String): File? {
+    if (pathValue.isBlank()) return null
+    val rawFile = File(pathValue)
+    if (rawFile.isAbsolute) return rawFile
+    val secretCandidate = rootProject.file("secrets/android/$pathValue")
+    return if (secretCandidate.exists()) secretCandidate else rootProject.file(pathValue)
+}
+
+val releaseStoreFile = resolveReleaseStoreFile(localPropOrSecretOrEnv("RELEASE_STORE_FILE"))
+val releaseStorePassword = localPropOrSecretOrEnv("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = localPropOrSecretOrEnv("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = localPropOrSecretOrEnv("RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile != null &&
+    releaseStoreFile.isFile &&
+    releaseStorePassword.isNotBlank() &&
+    releaseKeyAlias.isNotBlank() &&
+    releaseKeyPassword.isNotBlank()
+
 val appVersionCode = 1
 val appVersionName = "1.0.0"
 
@@ -60,10 +79,24 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
