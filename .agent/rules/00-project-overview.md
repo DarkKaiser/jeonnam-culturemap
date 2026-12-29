@@ -31,7 +31,7 @@ trigger: always_on
   .\gradlew.bat testDebugUnitTest assembleDebug
   ```
   - **Windows 실행 주의**: `.\gradlew.bat` 명령은 Gradle 홈(`%USERPROFILE%\.gradle`)·Android SDK·로컬 소켓 접근 제한으로 표준 터미널 샌드박스에서 출력 없이 멈춤(Hang)이 발생합니다. 새 세션에서도 샌드박스에서 먼저 시도하지 말고 처음부터 `BypassSandbox: true`로 실행하며, 출력 확인을 위해 필요 시 `--console=plain` 옵션을 함께 사용합니다.
-  - **APK 파일명 및 조건부 릴리스 서명**: `base.archivesName` 설정으로 `jeonnam-culturemap-v<versionName>-b<versionCode>-<debug|release>.apk` 단일 파일이 생성되며, `assembleRelease`는 서명 키 4종과 키스토어 파일이 모두 존재할 때만 자동 서명되고 미설정 시 unsigned로 빌드됩니다.
+  - **APK/AAB 파일명 및 조건부 릴리스 서명**: `base.archivesName` 설정으로 `jeonnam-culturemap-v<versionName>-b<versionCode>-<debug|release>.apk/.aab` 단일 파일이 생성되며, `assembleRelease` 및 `bundleRelease`는 서명 키 4종과 키스토어 파일이 모두 존재할 때만 자동 서명되고 미설정 시 unsigned로 빌드됩니다.
 - **Data Pipeline pytest 및 커버리지** (`data-pipeline/`에서 실행):
   ```powershell
   .\.venv\Scripts\python.exe -m pytest tests -v --cov=pipeline

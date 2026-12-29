@@ -10,7 +10,7 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
-fun loadPropertiesIfExists(file: java.io.File): Properties = Properties().apply {
+fun loadPropertiesIfExists(file: File): Properties = Properties().apply {
     if (file.exists()) {
         file.inputStream().use { load(it) }
     }
@@ -51,7 +51,16 @@ val hasReleaseSigning = releaseStoreFile != null &&
     releaseKeyAlias.isNotBlank() &&
     releaseKeyPassword.isNotBlank()
 
-val appVersionCode = 1
+fun computeGitVersionCode(): Int {
+    return runCatching {
+        providers.exec {
+            commandLine("git", "rev-list", "--count", "HEAD")
+            workingDir = rootProject.projectDir
+        }.standardOutput.asText.get().trim().toInt()
+    }.getOrDefault(1).coerceAtLeast(1)
+}
+
+val appVersionCode = computeGitVersionCode()
 val appVersionName = "1.0.0"
 
 base {

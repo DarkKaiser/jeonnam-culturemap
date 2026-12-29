@@ -87,8 +87,9 @@ $env:ADMIN_PASSWORD = "dev-password"
 2. 빌드 및 단위 테스트 (`outputs/apk/<buildType>/`에 `jeonnam-culturemap-v<versionName>-b<versionCode>-<debug|release>.apk` 단일 파일 생성):
    ```powershell
    .\gradlew.bat testDebugUnitTest assembleDebug
-   # 릴리스 빌드 (서명 설정 시 자동 서명)
+   # 릴리스 APK / Google Play용 AAB 빌드 (서명 설정 시 자동 서명)
    .\gradlew.bat assembleRelease
+   .\gradlew.bat bundleRelease
    ```
 
 라즈베리파이 Docker 배포, Nginx Proxy Manager 연결, `notify-server` 설정 가이드는 [data-pipeline/README.md](data-pipeline/README.md)를 참고하세요.

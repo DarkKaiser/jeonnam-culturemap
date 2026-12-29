@@ -85,18 +85,18 @@ sudo chown -R 1000:1000 /usr/local/docker/jeonnam-culturemap
          - "18091:18091"
        # 내부 notify-server 도메인 연결이 필요한 경우 호스트 IP 매핑 추가
        # extra_hosts:
-       #   - "api.darkkaiser.com:<라즈베리파이_내부_IP>"
+       #   - "api.example.com:<라즈베리파이_내부_IP>"
        labels:
          - "com.centurylinklabs.watchtower.enable=false"
    ```
 
 ### 3. Nginx Proxy Manager (NPM) 연결
 
-- **`:18090` 포트만** 외부 HTTPS 도메인(예: `culturemap.darkkaiser.com`)에 연결하고, **`:18091` 관리자 웹은 내부 LAN 전용**으로 유지합니다.
+- **`:18090` 포트만** 외부 HTTPS 도메인(예: `culturemap.example.com`)에 연결하고, **`:18091` 관리자 웹은 내부 LAN 전용**으로 유지합니다.
 - 확인:
   ```bash
-  curl https://culturemap.darkkaiser.com/health
-  curl https://culturemap.darkkaiser.com/manifest.json
+  curl https://culturemap.example.com/health
+  curl https://culturemap.example.com/manifest.json
   ```
 
 ### 4. `notify-server` 애플리케이션 등록
