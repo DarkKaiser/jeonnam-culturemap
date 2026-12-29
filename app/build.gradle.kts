@@ -32,6 +32,9 @@ fun escapeBuildConfigString(value: String): String =
 val kakaoNativeAppKey = escapeBuildConfigString(localPropOrSecretOrEnv("KAKAO_NATIVE_APP_KEY"))
 val dataManifestUrl = escapeBuildConfigString(localPropOrSecretOrEnv("DATA_MANIFEST_URL"))
 
+val appVersionCode = 1
+val appVersionName = "1.0.0"
+
 android {
     namespace = "com.darkkaiser.jeonnamculturemap"
     compileSdk = 35
@@ -40,8 +43,8 @@ android {
         applicationId = "com.darkkaiser.jeonnamculturemap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -91,6 +94,45 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
     arg("room.incremental", "true")
     arg("room.generateKotlin", "true")
+}
+
+fun registerNamedApkCopyTask(buildType: String): TaskProvider<Task> {
+    val taskSuffix = buildType.replaceFirstChar { it.uppercaseChar() }
+    val moduleName = project.name
+    val rootName = rootProject.name
+    val apkDirProvider = layout.buildDirectory.dir("outputs/apk/$buildType")
+    val namedApkFileName = "$rootName-v$appVersionName-b$appVersionCode.apk"
+
+    return tasks.register("createNamed${taskSuffix}Apk") {
+        group = "build"
+        description = "Copies the $buildType APK to $namedApkFileName without modifying the original output."
+        doLast {
+            val apkDir = apkDirProvider.get().asFile
+            val sourceApk = listOf(
+                apkDir.resolve("$moduleName-$buildType.apk"),
+                apkDir.resolve("$moduleName-$buildType-unsigned.apk"),
+            ).firstOrNull { it.isFile }
+                ?: run {
+                    logger.warn("Source APK not found in: ${apkDir.absolutePath}")
+                    return@doLast
+                }
+
+            val targetApk = apkDir.resolve(namedApkFileName)
+            sourceApk.copyTo(targetApk, overwrite = true)
+            logger.lifecycle("Named APK created: ${targetApk.absolutePath}")
+        }
+    }
+}
+
+val createNamedDebugApk = registerNamedApkCopyTask("debug")
+val createNamedReleaseApk = registerNamedApkCopyTask("release")
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    finalizedBy(createNamedDebugApk)
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    finalizedBy(createNamedReleaseApk)
 }
 
 dependencies {
