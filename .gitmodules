@@ -1,4 +1,4 @@
 [submodule "secrets"]
 	path = secrets
-	url = https://github.com/DarkKaiser/jeonnam-culturemap-secrets.git
+	url = git@github.com:DarkKaiser/jeonnam-culturemap-secrets.git
 	branch = main
