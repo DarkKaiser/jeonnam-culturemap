@@ -69,12 +69,12 @@ base {
 
 android {
     namespace = "com.darkkaiser.jeonnamculturemap"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.darkkaiser.jeonnamculturemap"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
 

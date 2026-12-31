@@ -8,7 +8,7 @@
 
 | 디렉토리 | 설명 |
 | --- | --- |
-| `app/` | 안드로이드 네이티브 앱 (`com.darkkaiser.jeonnamculturemap`, Kotlin 2.2 + Jetpack Compose + Kakao Maps SDK v2 `2.15.2` + Room + Hilt, `minSdk 26` / `targetSdk 35`) |
+| `app/` | 안드로이드 네이티브 앱 (`com.darkkaiser.jeonnamculturemap`, Kotlin 2.2 + Jetpack Compose + Kakao Maps SDK v2 `2.15.2` + Room + Hilt, `minSdk 26` / `targetSdk 36`) |
 | `data-pipeline/` | 라즈베리파이 단일 Docker 컨테이너 데이터 서버 (`ghcr.io/darkkaiser/jeonnam-culturemap-server`, Python 3.12 + 공개 번들 API `:18090` + 내부 LAN 전용 관리자 웹 대시보드 `:18091` + SQLite WAL 마스터 DB + `notify-server` 알림) |
 | `secrets/` | Private Git 서브모듈 (`DarkKaiser/jeonnam-culturemap-secrets`, 안드로이드 로컬 키·릴리스 키스토어 및 데이터 서버 운영/개발 `.env`·`docker-compose.yml` 관리) |
 | `.github/workflows/` | GitHub Actions ARM64 테스트·Docker 빌드·GHCR 푸시·라즈베리파이 SSH 자동 배포 |

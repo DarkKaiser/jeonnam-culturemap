@@ -7,7 +7,7 @@ trigger: always_on
 전남 22개 시·군청의 **전남청년 문화복지카드** 가맹점 목록을 관리자 웹에서 업로드·병합·지오코딩·배포하고, 청년 사용자가 안드로이드 지도 앱에서 카드사(시: 광주은행 / 군: NH농협카드)·업종·지역별로 조회하는 모노레포 프로젝트입니다.
 
 ## 기술 스택 및 주요 버전
-- **Android (`app/`)**: Kotlin `2.2.10`, AGP `9.5.3`, KSP `2.3.6`, Java 17, `minSdk 26` / `targetSdk 35`
+- **Android (`app/`)**: Kotlin `2.2.10`, AGP `9.5.3`, KSP `2.3.6`, Java 17, `minSdk 26` / `targetSdk 36`
   - UI/DI: Jetpack Compose (`compose-bom 2025.02.00`), Material 3, Hilt `2.60.1`
   - 데이터/지도: Room `2.8.5`, DataStore `1.1.2`, OkHttp `4.12.0`, `kotlinx-serialization-json 1.7.3`, Kakao Maps SDK v2 `2.15.2`, `play-services-location 21.3.0`
   - 테스트: JUnit `4.13.2`, `kotlinx-coroutines-test 1.9.0`, Turbine `1.2.0`, OkHttp MockWebServer
